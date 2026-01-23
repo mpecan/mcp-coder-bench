@@ -1,0 +1,223 @@
+//! Configuration schema types.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Root configuration for a benchmark
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkConfig {
+    /// Name of the benchmark
+    pub name: String,
+
+    /// List of scenarios to run
+    pub scenarios: Vec<Scenario>,
+
+    /// Task definition
+    pub task: TaskConfig,
+
+    /// Execution settings
+    #[serde(default)]
+    pub execution: ExecutionConfig,
+
+    /// Output settings
+    #[serde(default)]
+    pub output: OutputConfig,
+}
+
+impl BenchmarkConfig {
+    /// Load configuration from a file
+    pub fn load(path: &PathBuf) -> anyhow::Result<Self> {
+        super::ConfigLoader::load(path)
+    }
+}
+
+/// A benchmark scenario
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scenario {
+    /// Unique name for this scenario
+    pub name: String,
+
+    /// Human-readable description
+    #[serde(default)]
+    pub description: String,
+
+    /// MCP server configuration
+    #[serde(default)]
+    pub mcp_config: McpConfig,
+
+    /// Additional environment variables
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+/// MCP server configuration (Claude Code format)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct McpConfig {
+    /// Map of server names to their configurations
+    #[serde(default, rename = "mcpServers")]
+    pub mcp_servers: HashMap<String, McpServerConfig>,
+}
+
+impl McpConfig {
+    /// Check if any MCP servers are configured
+    pub fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty()
+    }
+}
+
+/// Configuration for a single MCP server
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Command to execute
+    pub command: String,
+
+    /// Arguments to pass to the command
+    #[serde(default)]
+    pub args: Vec<String>,
+
+    /// Environment variables for the server
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+/// Task configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskConfig {
+    /// Path to the prompt file
+    pub prompt_file: PathBuf,
+
+    /// Path to the workspace directory
+    pub workspace: PathBuf,
+
+    /// Timeout in seconds
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+
+fn default_timeout() -> u64 {
+    600
+}
+
+/// Execution configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionConfig {
+    /// Number of runs per scenario
+    #[serde(default = "default_runs")]
+    pub runs_per_scenario: usize,
+
+    /// Maximum parallel executions
+    #[serde(default = "default_parallelism")]
+    pub parallelism: usize,
+
+    /// Container runtime preference
+    #[serde(default = "default_runtime")]
+    pub container_runtime: String,
+}
+
+fn default_runs() -> usize {
+    3
+}
+
+fn default_parallelism() -> usize {
+    1
+}
+
+fn default_runtime() -> String {
+    "auto".to_string()
+}
+
+impl Default for ExecutionConfig {
+    fn default() -> Self {
+        Self {
+            runs_per_scenario: default_runs(),
+            parallelism: default_parallelism(),
+            container_runtime: default_runtime(),
+        }
+    }
+}
+
+/// Output configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputConfig {
+    /// Directory for results
+    #[serde(default = "default_directory")]
+    pub directory: String,
+
+    /// Output formats to generate
+    #[serde(default = "default_formats")]
+    pub formats: Vec<String>,
+}
+
+fn default_directory() -> String {
+    "results/".to_string()
+}
+
+fn default_formats() -> Vec<String> {
+    vec!["json".to_string(), "markdown".to_string()]
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            directory: default_directory(),
+            formats: default_formats(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_minimal_config() {
+        let yaml = r#"
+name: "Test"
+scenarios:
+  - name: "baseline"
+    mcp_config: {}
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+"#;
+        let config: BenchmarkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.name, "Test");
+        assert_eq!(config.scenarios.len(), 1);
+        assert_eq!(config.execution.runs_per_scenario, 3);
+    }
+
+    #[test]
+    fn test_parse_full_config() {
+        let yaml = r#"
+name: "Full Test"
+scenarios:
+  - name: "baseline"
+    description: "No MCP"
+    mcp_config: {}
+  - name: "with-mcp"
+    description: "With MCP"
+    mcp_config:
+      mcpServers:
+        test:
+          command: "/bin/test"
+          args: ["--flag"]
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+  timeout_seconds: 300
+execution:
+  runs_per_scenario: 5
+  parallelism: 4
+  container_runtime: "docker"
+output:
+  directory: "output/"
+  formats: ["json", "csv"]
+"#;
+        let config: BenchmarkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.scenarios.len(), 2);
+        assert_eq!(config.execution.runs_per_scenario, 5);
+        assert_eq!(config.execution.parallelism, 4);
+        assert!(!config.scenarios[1].mcp_config.is_empty());
+    }
+}

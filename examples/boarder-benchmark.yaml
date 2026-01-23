@@ -1,0 +1,47 @@
+# Boarder MCP Efficiency Benchmark
+# This configuration benchmarks the effectiveness of the Boarder MCP server
+# for reducing token usage in code refactoring tasks.
+
+name: "Boarder MCP Efficiency Benchmark"
+
+scenarios:
+  - name: "baseline"
+    description: "No MCP servers - baseline measurement using standard Claude Code"
+    mcp_config: {}
+
+  - name: "with-boarder"
+    description: "Boarder MCP enabled for clipboard operations"
+    mcp_config:
+      mcpServers:
+        boarder:
+          command: "/usr/local/bin/boarder"
+          args: ["mcp"]
+
+task:
+  # Prompt file containing the refactoring task
+  prompt_file: "prompts/refactor-extract-module.md"
+
+  # Test workspace with code to refactor
+  workspace: "test-repo/"
+
+  # 10 minute timeout per run
+  timeout_seconds: 600
+
+execution:
+  # Run each scenario 5 times for statistical significance
+  runs_per_scenario: 5
+
+  # Run up to 2 containers in parallel
+  parallelism: 2
+
+  # Auto-detect Docker or Podman
+  container_runtime: "auto"
+
+output:
+  # Results directory with timestamp subdirectories
+  directory: "results/"
+
+  # Generate both JSON and Markdown reports
+  formats:
+    - "json"
+    - "markdown"

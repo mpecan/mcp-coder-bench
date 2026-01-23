@@ -1,0 +1,24 @@
+# Baseline Benchmark Configuration
+# Simple configuration for baseline measurements without MCP servers.
+
+name: "Baseline Benchmark"
+
+scenarios:
+  - name: "baseline"
+    description: "Standard Claude Code without any MCP servers"
+    mcp_config: {}
+
+task:
+  prompt_file: "prompts/simple-task.md"
+  workspace: "test-repo/"
+  timeout_seconds: 300
+
+execution:
+  runs_per_scenario: 3
+  parallelism: 1
+  container_runtime: "auto"
+
+output:
+  directory: "results/"
+  formats:
+    - "json"
