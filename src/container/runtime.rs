@@ -22,7 +22,7 @@ impl ContainerRuntime {
                 Self::check_podman().await?;
                 Ok(ContainerRuntime::Podman)
             }
-            "auto" | _ => Self::auto_detect().await,
+            _ => Self::auto_detect().await,
         }
     }
 

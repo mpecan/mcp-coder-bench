@@ -109,6 +109,66 @@ pub struct ScenarioSummary {
 
     /// Tool usage summary
     pub tool_usage: Vec<ToolCall>,
+
+    // --- Phase 3 additions (optional for backward compatibility) ---
+
+    /// Confidence interval for total tokens
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_tokens: Option<ConfidenceIntervalData>,
+
+    /// Confidence interval for cost
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci_cost: Option<ConfidenceIntervalData>,
+
+    /// Indices of runs detected as outliers
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlier_runs: Vec<usize>,
+
+    /// Token distribution data for visualization
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_distribution: Option<crate::metrics::statistics::DistributionData>,
+}
+
+/// Confidence interval data for serialization
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfidenceIntervalData {
+    /// Lower bound of the interval
+    pub lower: f64,
+    /// Upper bound of the interval
+    pub upper: f64,
+    /// Confidence level (e.g., 0.95 for 95%)
+    pub confidence_level: f64,
+}
+
+impl From<crate::metrics::statistics::ConfidenceInterval> for ConfidenceIntervalData {
+    fn from(ci: crate::metrics::statistics::ConfidenceInterval) -> Self {
+        Self {
+            lower: ci.lower,
+            upper: ci.upper,
+            confidence_level: ci.confidence_level,
+        }
+    }
+}
+
+/// Extended run metrics with raw output for debugging
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtendedRunMetrics {
+    /// Core metrics
+    #[serde(flatten)]
+    pub metrics: RunMetrics,
+
+    /// Raw output captured from the run (optional, for debugging)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
+}
+
+impl From<RunMetrics> for ExtendedRunMetrics {
+    fn from(metrics: RunMetrics) -> Self {
+        Self {
+            metrics,
+            raw_output: None,
+        }
+    }
 }
 
 /// Claude Code JSON output format
@@ -141,10 +201,34 @@ pub struct ClaudeCodeOutput {
     /// Number of turns
     #[serde(default)]
     pub num_turns: Option<u32>,
+
+    /// Tool calls made during the session
+    #[serde(default)]
+    pub tool_calls: Option<Vec<ClaudeToolCall>>,
+
+    /// Alternative field name for tool calls
+    #[serde(default)]
+    pub tools_used: Option<Vec<ClaudeToolCall>>,
+}
+
+/// A tool call from Claude Code output
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClaudeToolCall {
+    /// Name of the tool
+    #[serde(alias = "tool", alias = "tool_name")]
+    pub name: String,
+
+    /// Number of times called (if aggregated)
+    #[serde(default = "default_count")]
+    pub count: u32,
+}
+
+fn default_count() -> u32 {
+    1
 }
 
 /// Claude usage statistics
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ClaudeUsage {
     #[serde(default)]
     pub input_tokens: u64,
@@ -160,7 +244,7 @@ pub struct ClaudeUsage {
 }
 
 /// Claude cost breakdown
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ClaudeCost {
     #[serde(default)]
     pub total_usd: f64,

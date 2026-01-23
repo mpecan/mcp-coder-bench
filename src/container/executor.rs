@@ -289,18 +289,15 @@ impl ContainerExecutor {
 
         let mut stream = self.docker.wait_container(container_name, Some(options));
 
-        while let Some(result) = stream.next().await {
+        // Get the first (and only) result from the wait stream
+        if let Some(result) = stream.next().await {
             match result {
-                Ok(response) => {
-                    return Ok(response.status_code);
-                }
-                Err(e) => {
-                    return Err(anyhow::anyhow!("Wait failed: {}", e));
-                }
+                Ok(response) => Ok(response.status_code),
+                Err(e) => Err(anyhow::anyhow!("Wait failed: {}", e)),
             }
+        } else {
+            Ok(0)
         }
-
-        Ok(0)
     }
 
     /// Collect container logs

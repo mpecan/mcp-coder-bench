@@ -70,31 +70,49 @@ pub struct AnalyzeArgs {
     /// Path to results directory
     pub results_dir: PathBuf,
 
-    /// Output format (json, csv, markdown, table)
+    /// Output format (json, csv, markdown, html, table)
     #[arg(short, long, default_value = "table")]
     pub format: String,
 
     /// Output file (stdout if not specified)
     #[arg(short, long)]
     pub output: Option<PathBuf>,
+
+    /// Include statistical analysis (confidence intervals, outliers)
+    #[arg(long)]
+    pub stats: bool,
+
+    /// Detect and exclude outliers from statistics
+    #[arg(long)]
+    pub exclude_outliers: bool,
+
+    /// Include raw data appendix in reports
+    #[arg(long)]
+    pub include_raw: bool,
 }
 
 /// Arguments for the `compare` command
 #[derive(Parser, Debug)]
 pub struct CompareArgs {
-    /// Path to baseline results directory
-    pub baseline: PathBuf,
+    /// Paths to result directories (2 or more for multi-comparison)
+    #[arg(required = true, num_args = 2..)]
+    pub results: Vec<PathBuf>,
 
-    /// Path to comparison results directory
-    pub comparison: PathBuf,
-
-    /// Output format (json, csv, markdown, table)
+    /// Output format (json, csv, markdown, html, table)
     #[arg(short, long, default_value = "table")]
     pub format: String,
 
     /// Output file (stdout if not specified)
     #[arg(short, long)]
     pub output: Option<PathBuf>,
+
+    /// Perform statistical significance testing
+    #[arg(long)]
+    pub significance: bool,
+
+    /// Confidence level for statistical tests (default: 0.95)
+    #[arg(long, default_value = "0.95")]
+    pub confidence: f64,
 }
 
 /// Arguments for the `init` command

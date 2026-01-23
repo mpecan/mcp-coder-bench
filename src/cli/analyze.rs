@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::metrics::{Aggregator, RunMetrics};
 use crate::report;
+use crate::report::markdown::MarkdownOptions;
 
 use super::AnalyzeArgs;
 
@@ -24,17 +25,37 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
         metrics.len(),
         args.results_dir
     );
+
+    // Optionally filter outliers
+    let metrics = if args.exclude_outliers {
+        filter_outliers(&metrics)
+    } else {
+        metrics
+    };
+
     println!();
 
-    // Aggregate metrics
-    let summaries = Aggregator::aggregate(&metrics);
+    // Aggregate metrics with statistical analysis if requested
+    let summaries = if args.stats {
+        Aggregator::aggregate_with_options(&metrics, true, 0.95)
+    } else {
+        Aggregator::aggregate(&metrics)
+    };
+
+    // Build markdown options
+    let md_options = MarkdownOptions {
+        include_stats: args.stats,
+        include_charts: args.format == "markdown" || args.format == "html",
+        include_raw: args.include_raw,
+    };
 
     // Output in requested format
     let output = match args.format.as_str() {
         "json" => report::json::format_summaries(&summaries)?,
         "csv" => report::csv::format_summaries(&summaries)?,
-        "markdown" => report::markdown::format_summaries(&summaries)?,
-        "table" | _ => report::terminal::format_summaries(&summaries)?,
+        "markdown" => report::markdown::format_summaries_with_options(&summaries, &md_options)?,
+        "html" => report::html::format_summaries(&summaries)?,
+        _ => report::terminal::format_summaries(&summaries)?,
     };
 
     // Write output
@@ -50,6 +71,52 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Filter outliers from metrics using IQR method
+fn filter_outliers(metrics: &[RunMetrics]) -> Vec<RunMetrics> {
+    use std::collections::HashMap;
+    use crate::metrics::statistics;
+
+    // Group by scenario
+    let mut by_scenario: HashMap<String, Vec<&RunMetrics>> = HashMap::new();
+    for m in metrics {
+        by_scenario.entry(m.scenario.clone()).or_default().push(m);
+    }
+
+    let mut filtered = Vec::new();
+
+    for (scenario, runs) in by_scenario {
+        if runs.len() < 4 {
+            // Not enough data for outlier detection
+            filtered.extend(runs.into_iter().cloned());
+            continue;
+        }
+
+        // Get token values for outlier detection
+        let token_values: Vec<f64> = runs.iter().map(|r| r.tokens.total() as f64).collect();
+        let outliers = statistics::detect_outliers_iqr(&token_values);
+
+        // Include non-outliers
+        let kept_count = runs.len() - outliers.outlier_indices.len();
+        for (i, run) in runs.into_iter().enumerate() {
+            if !outliers.outlier_indices.contains(&i) {
+                filtered.push(run.clone());
+            }
+        }
+
+        if !outliers.outlier_indices.is_empty() {
+            println!(
+                "{} Excluded {} outlier(s) from scenario '{}' ({} runs remaining)",
+                style("Outliers:").bold().yellow(),
+                outliers.outlier_indices.len(),
+                scenario,
+                kept_count
+            );
+        }
+    }
+
+    filtered
 }
 
 /// Load results from a directory
@@ -78,9 +145,27 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
             while let Some(run_entry) = scenario_entries.next_entry().await? {
                 let run_path = run_entry.path();
                 if run_path.extension().is_some_and(|ext| ext == "json") {
-                    if let Ok(content) = tokio::fs::read_to_string(&run_path).await {
-                        if let Ok(run_metrics) = serde_json::from_str::<RunMetrics>(&content) {
-                            metrics.push(run_metrics);
+                    match tokio::fs::read_to_string(&run_path).await {
+                        Ok(content) => {
+                            match serde_json::from_str::<RunMetrics>(&content) {
+                                Ok(run_metrics) => metrics.push(run_metrics),
+                                Err(e) => {
+                                    eprintln!(
+                                        "{} Failed to parse {:?}: {}",
+                                        console::style("Warning:").yellow(),
+                                        run_path,
+                                        e
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "{} Failed to read {:?}: {}",
+                                console::style("Warning:").yellow(),
+                                run_path,
+                                e
+                            );
                         }
                     }
                 }

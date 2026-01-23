@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::types::{RunMetrics, ScenarioSummary, TokenMetrics, ToolCall};
+use super::statistics;
+use super::types::{ConfidenceIntervalData, RunMetrics, ScenarioSummary, TokenMetrics, ToolCall};
 
 /// Aggregator for combining run metrics into summaries
 pub struct Aggregator;
@@ -10,6 +11,15 @@ pub struct Aggregator;
 impl Aggregator {
     /// Aggregate run metrics into scenario summaries
     pub fn aggregate(metrics: &[RunMetrics]) -> Vec<ScenarioSummary> {
+        Self::aggregate_with_options(metrics, false, 0.95)
+    }
+
+    /// Aggregate run metrics with statistical analysis options
+    pub fn aggregate_with_options(
+        metrics: &[RunMetrics],
+        include_stats: bool,
+        confidence_level: f64,
+    ) -> Vec<ScenarioSummary> {
         // Group by scenario
         let mut by_scenario: HashMap<String, Vec<&RunMetrics>> = HashMap::new();
         for m in metrics {
@@ -19,7 +29,9 @@ impl Aggregator {
         // Aggregate each scenario
         let mut summaries: Vec<ScenarioSummary> = by_scenario
             .into_iter()
-            .map(|(scenario, runs)| Self::aggregate_scenario(&scenario, &runs))
+            .map(|(scenario, runs)| {
+                Self::aggregate_scenario(&scenario, &runs, include_stats, confidence_level)
+            })
             .collect();
 
         // Sort by scenario name for consistent output
@@ -29,7 +41,12 @@ impl Aggregator {
     }
 
     /// Aggregate metrics for a single scenario
-    fn aggregate_scenario(scenario: &str, runs: &[&RunMetrics]) -> ScenarioSummary {
+    fn aggregate_scenario(
+        scenario: &str,
+        runs: &[&RunMetrics],
+        include_stats: bool,
+        confidence_level: f64,
+    ) -> ScenarioSummary {
         let n = runs.len() as f64;
 
         // Calculate averages
@@ -52,6 +69,9 @@ impl Aggregator {
         let avg_wall_time_seconds = total_time / n;
 
         // Calculate standard deviations
+        // Note: We use population stddev (dividing by n) rather than sample stddev (dividing by n-1)
+        // because we're treating the benchmark runs as the complete population of interest,
+        // not as a sample drawn from a larger population.
         let avg_total_tokens = avg_tokens.total() as f64;
         let mut variance_tokens = 0.0;
         let mut variance_cost = 0.0;
@@ -70,6 +90,26 @@ impl Aggregator {
         // Aggregate tool usage
         let tool_usage = Self::aggregate_tool_usage(runs);
 
+        // Calculate advanced statistics if requested
+        let (ci_tokens, ci_cost, outlier_runs, token_distribution) = if include_stats && runs.len() >= 2 {
+            let token_values: Vec<f64> = runs.iter().map(|r| r.tokens.total() as f64).collect();
+            let cost_values: Vec<f64> = runs.iter().map(|r| r.cost_usd).collect();
+
+            let ci_t = statistics::confidence_interval(&token_values, confidence_level);
+            let ci_c = statistics::confidence_interval(&cost_values, confidence_level);
+            let outliers = statistics::detect_outliers_iqr(&token_values);
+            let distribution = statistics::histogram(&token_values, 10);
+
+            (
+                Some(ConfidenceIntervalData::from(ci_t)),
+                Some(ConfidenceIntervalData::from(ci_c)),
+                outliers.outlier_indices,
+                Some(distribution),
+            )
+        } else {
+            (None, None, Vec::new(), None)
+        };
+
         ScenarioSummary {
             scenario: scenario.to_string(),
             run_count: runs.len(),
@@ -80,6 +120,10 @@ impl Aggregator {
             stddev_cost_usd,
             success_rate: success_count as f64 / n,
             tool_usage,
+            ci_tokens,
+            ci_cost,
+            outlier_runs,
+            token_distribution,
         }
     }
 

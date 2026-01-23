@@ -2,10 +2,12 @@
 
 mod aggregator;
 mod collector;
-mod comparison;
+pub mod comparison;
+pub mod statistics;
 mod types;
 
 pub use aggregator::Aggregator;
 pub use collector::MetricsCollector;
-pub use comparison::Comparison;
+pub use comparison::{Comparison, MultiComparison, BestPerformers, SignificanceData, ComparisonDelta};
+pub use statistics::*;
 pub use types::*;

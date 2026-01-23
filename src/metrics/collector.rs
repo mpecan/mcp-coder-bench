@@ -3,7 +3,9 @@
 use anyhow::{Context, Result};
 use regex::Regex;
 
-use super::types::{ClaudeCodeOutput, RunMetrics, TokenMetrics};
+use std::collections::HashMap;
+
+use super::types::{ClaudeCodeOutput, ExtendedRunMetrics, RunMetrics, TokenMetrics, ToolCall};
 use crate::config::Scenario;
 
 /// Collector for parsing Claude Code output
@@ -29,12 +31,12 @@ impl MetricsCollector {
         // Look for the final JSON object (usually the summary)
         for line in lines.iter().rev() {
             let trimmed = line.trim();
-            if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                if let Ok(output) = serde_json::from_str::<ClaudeCodeOutput>(trimmed) {
-                    if output.usage.is_some() {
-                        return Ok(output);
-                    }
-                }
+            if trimmed.starts_with('{')
+                && trimmed.ends_with('}')
+                && let Ok(output) = serde_json::from_str::<ClaudeCodeOutput>(trimmed)
+                && output.usage.is_some()
+            {
+                return Ok(output);
             }
         }
 
@@ -44,6 +46,9 @@ impl MetricsCollector {
 
     /// Convert Claude output to RunMetrics
     fn from_claude_output(output: ClaudeCodeOutput, scenario: &Scenario, run_number: u32) -> RunMetrics {
+        // Parse tool calls first while output is still borrowed
+        let tool_calls = Self::parse_tool_calls(&output);
+
         let usage = output.usage.unwrap_or_default();
 
         let tokens = TokenMetrics {
@@ -55,6 +60,7 @@ impl MetricsCollector {
 
         let cost_usd = output
             .cost
+            .as_ref()
             .map(|c| c.total_usd)
             .unwrap_or_else(|| Self::estimate_cost(&tokens));
 
@@ -69,7 +75,7 @@ impl MetricsCollector {
             tokens,
             cost_usd,
             wall_time_seconds,
-            tool_calls: Vec::new(), // TODO: Parse tool calls from output
+            tool_calls,
             success: !output.is_error,
             error: if output.is_error {
                 Some("Task failed".to_string())
@@ -77,6 +83,36 @@ impl MetricsCollector {
                 None
             },
         }
+    }
+
+    /// Parse tool calls from Claude Code output
+    fn parse_tool_calls(output: &ClaudeCodeOutput) -> Vec<ToolCall> {
+        // Try to get tool calls from either field
+        let raw_calls = output
+            .tool_calls
+            .as_ref()
+            .or(output.tools_used.as_ref());
+
+        let Some(calls) = raw_calls else {
+            return Vec::new();
+        };
+
+        // Aggregate tool calls by name
+        let mut tool_counts: HashMap<String, u32> = HashMap::new();
+        for call in calls {
+            *tool_counts.entry(call.name.clone()).or_insert(0) += call.count;
+        }
+
+        // Convert to sorted Vec<ToolCall>
+        let mut tool_calls: Vec<ToolCall> = tool_counts
+            .into_iter()
+            .map(|(name, count)| ToolCall { name, count })
+            .collect();
+
+        // Sort by count descending, then by name
+        tool_calls.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+        tool_calls
     }
 
     /// Parse text output using regex patterns
@@ -143,13 +179,16 @@ impl MetricsCollector {
             cost_usd = Self::estimate_cost(&tokens);
         }
 
+        // Parse tool calls from text output
+        let tool_calls = Self::parse_tool_calls_from_text(raw_output);
+
         Ok(RunMetrics {
             scenario: scenario.name.clone(),
             run_number,
             tokens,
             cost_usd,
             wall_time_seconds,
-            tool_calls: Vec::new(),
+            tool_calls,
             success,
             error: if success { None } else { Some("Errors detected in output".to_string()) },
         })
@@ -171,6 +210,60 @@ impl MetricsCollector {
             + (tokens.output_tokens as f64 * OUTPUT_RATE)
             + (tokens.cache_creation_tokens as f64 * CACHE_CREATE_RATE)
             + (tokens.cache_read_tokens as f64 * CACHE_READ_RATE)
+    }
+
+    /// Parse tool calls from text output using regex patterns
+    fn parse_tool_calls_from_text(raw_output: &str) -> Vec<ToolCall> {
+        let mut tool_counts: HashMap<String, u32> = HashMap::new();
+
+        // Pattern 1: "Tool: ToolName" or "tool: tool_name"
+        let tool_pattern = Regex::new(r"(?i)(?:tool|using|called|invoking)[:\s]+([A-Za-z_][A-Za-z0-9_]*)").ok();
+        if let Some(re) = tool_pattern {
+            for cap in re.captures_iter(raw_output) {
+                if let Some(name) = cap.get(1) {
+                    *tool_counts.entry(name.as_str().to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+
+        // Pattern 2: "Read(file)" or "Edit(file)" style tool calls
+        let fn_pattern = Regex::new(r"\b(Read|Write|Edit|Bash|Glob|Grep|Task|WebFetch|WebSearch|LSP|NotebookEdit)\s*\(").ok();
+        if let Some(re) = fn_pattern {
+            for cap in re.captures_iter(raw_output) {
+                if let Some(name) = cap.get(1) {
+                    *tool_counts.entry(name.as_str().to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+
+        // Convert to sorted Vec<ToolCall>
+        let mut tool_calls: Vec<ToolCall> = tool_counts
+            .into_iter()
+            .map(|(name, count)| ToolCall { name, count })
+            .collect();
+
+        // Sort by count descending, then by name
+        tool_calls.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+        tool_calls
+    }
+
+    /// Parse output and return extended metrics with raw output
+    pub fn parse_output_extended(
+        raw_output: &str,
+        scenario: &Scenario,
+        run_number: u32,
+        include_raw: bool,
+    ) -> Result<ExtendedRunMetrics> {
+        let metrics = Self::parse_output(raw_output, scenario, run_number)?;
+        Ok(ExtendedRunMetrics {
+            metrics,
+            raw_output: if include_raw {
+                Some(raw_output.to_string())
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -221,5 +314,29 @@ mod tests {
         let cost = MetricsCollector::estimate_cost(&tokens);
         // Expected: $3 (input) + $1.50 (output) = $4.50
         assert!((cost - 4.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_tool_calls_from_json() {
+        let json = r#"{"usage": {"input_tokens": 1000, "output_tokens": 500}, "tool_calls": [{"name": "Read", "count": 5}, {"name": "Edit", "count": 3}], "is_error": false}"#;
+        let metrics = MetricsCollector::parse_output(json, &test_scenario(), 1).unwrap();
+
+        assert_eq!(metrics.tool_calls.len(), 2);
+        // Should be sorted by count descending
+        assert_eq!(metrics.tool_calls[0].name, "Read");
+        assert_eq!(metrics.tool_calls[0].count, 5);
+        assert_eq!(metrics.tool_calls[1].name, "Edit");
+        assert_eq!(metrics.tool_calls[1].count, 3);
+    }
+
+    #[test]
+    fn test_parse_tool_calls_from_text() {
+        let text = "Using: Read\nTool: Edit\nRead(file.rs)\nRead(other.rs)\nBash(ls)";
+        let tool_calls = MetricsCollector::parse_tool_calls_from_text(text);
+
+        // Should find Read (3 times), Edit (1 time), Bash (1 time)
+        assert!(tool_calls.iter().any(|t| t.name == "Read" && t.count >= 2));
+        assert!(tool_calls.iter().any(|t| t.name == "Edit"));
+        assert!(tool_calls.iter().any(|t| t.name == "Bash"));
     }
 }
