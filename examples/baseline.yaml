@@ -12,6 +12,7 @@ task:
   prompt_file: "prompts/simple-task.md"
   workspace: "test-repo/"
   timeout_seconds: 300
+  reset_strategy: "git"  # Reset workspace between runs using git
 
 execution:
   runs_per_scenario: 3

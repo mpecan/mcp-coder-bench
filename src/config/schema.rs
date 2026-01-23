@@ -93,6 +93,14 @@ pub struct TaskConfig {
     /// Timeout in seconds
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+
+    /// Workspace reset strategy: "git" (default), "copy", or "none"
+    #[serde(default = "default_reset_strategy")]
+    pub reset_strategy: String,
+}
+
+fn default_reset_strategy() -> String {
+    "git".to_string()
 }
 
 fn default_timeout() -> u64 {

@@ -5,18 +5,20 @@ use console::style;
 use indicatif::MultiProgress;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{BenchmarkConfig, Scenario};
 use crate::container::{ContainerExecutor, ContainerRuntime};
 use crate::metrics::{MetricsCollector, RunMetrics};
 use crate::progress::ProgressDisplay;
 use crate::report;
+use crate::workspace::{ResetStrategy, WorkspaceManager};
 
 use super::RunArgs;
 
 /// Execute the benchmark run command
-pub async fn execute(args: RunArgs) -> Result<()> {
+pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<()> {
     // Load configuration
     let config = BenchmarkConfig::load(&args.config)
         .with_context(|| format!("Failed to load config from {:?}", args.config))?;
@@ -87,6 +89,12 @@ pub async fn execute(args: RunArgs) -> Result<()> {
 
     // Create executor
     let executor = ContainerExecutor::new(runtime, &config).await?;
+    let executor = Arc::new(executor);
+
+    // Create workspace manager for resetting between runs
+    let reset_strategy = ResetStrategy::from_str(&config.task.reset_strategy);
+    let workspace_manager = WorkspaceManager::new(&config.task.workspace, reset_strategy).await?;
+    let workspace_manager = Arc::new(Mutex::new(workspace_manager));
 
     // Create progress display
     let multi_progress = MultiProgress::new();
@@ -101,8 +109,15 @@ pub async fn execute(args: RunArgs) -> Result<()> {
 
     // Collect all run tasks
     let mut all_metrics: Vec<RunMetrics> = Vec::new();
+    let mut cancelled = false;
 
     for scenario in &scenarios {
+        // Check if cancelled before starting new scenario
+        if cancel_token.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+
         let scenario_progress = progress_display.create_scenario_progress(&scenario.name, runs_per_scenario as u64);
 
         let mut handles = Vec::new();
@@ -115,14 +130,25 @@ pub async fn execute(args: RunArgs) -> Result<()> {
             let overall_pb = overall_progress.clone();
             let scenario_pb = scenario_progress.clone();
             let verbose = args.verbose;
+            let cancel_token = cancel_token.clone();
+            let workspace_manager = workspace_manager.clone();
 
             let handle = tokio::spawn(async move {
+                // Reset workspace before each run (serialized via mutex)
+                {
+                    let wm = workspace_manager.lock().await;
+                    if let Err(e) = wm.reset().await {
+                        eprintln!("Warning: Failed to reset workspace: {}", e);
+                    }
+                }
+
                 let result = execute_single_run(
                     &executor,
                     &scenario,
                     run_number as u32,
                     &output_dir,
                     verbose,
+                    cancel_token,
                 )
                 .await;
 
@@ -141,16 +167,33 @@ pub async fn execute(args: RunArgs) -> Result<()> {
             match handle.await? {
                 Ok(metrics) => all_metrics.push(metrics),
                 Err(e) => {
-                    eprintln!(
-                        "{} Run failed: {}",
-                        style("Warning:").yellow().bold(),
-                        e
-                    );
+                    let err_str = e.to_string();
+                    if err_str.contains("cancelled") {
+                        cancelled = true;
+                    } else {
+                        eprintln!(
+                            "{} Run failed: {}",
+                            style("Warning:").yellow().bold(),
+                            e
+                        );
+                    }
                 }
             }
         }
 
         scenario_progress.finish_with_message("done");
+    }
+
+    // Cleanup all containers if cancelled
+    if cancelled {
+        executor.cleanup_all().await;
+        eprintln!("Benchmark cancelled. Partial results may have been saved.");
+    }
+
+    // Cleanup workspace manager backup (if using copy strategy)
+    {
+        let wm = workspace_manager.lock().await;
+        wm.cleanup().await;
     }
 
     overall_progress.finish_with_message("All runs complete");
@@ -180,6 +223,7 @@ async fn execute_single_run(
     run_number: u32,
     output_dir: &PathBuf,
     verbose: bool,
+    cancel_token: CancellationToken,
 ) -> Result<RunMetrics> {
     let run_id = format!("{}_run_{}", scenario.name, run_number);
 
@@ -188,7 +232,7 @@ async fn execute_single_run(
     }
 
     // Execute container
-    let output = executor.run(scenario, &run_id).await?;
+    let output = executor.run(scenario, &run_id, run_number, cancel_token).await?;
 
     // Save raw output
     let run_dir = output_dir.join(&scenario.name);

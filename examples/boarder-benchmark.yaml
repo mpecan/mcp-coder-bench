@@ -19,13 +19,16 @@ scenarios:
 
 task:
   # Prompt file containing the refactoring task
-  prompt_file: "prompts/refactor-extract-module.md"
+  prompt_file: "prompts/refactor-task.md"
 
   # Test workspace with code to refactor
   workspace: "test-repo/"
 
   # 10 minute timeout per run
   timeout_seconds: 600
+
+  # Reset workspace between runs using git
+  reset_strategy: "git"
 
 execution:
   # Run each scenario 5 times for statistical significance

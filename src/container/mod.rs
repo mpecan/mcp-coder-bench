@@ -5,4 +5,5 @@ mod image;
 mod runtime;
 
 pub use executor::{ContainerExecutor, ContainerOutput};
+pub use image::ImageBuilder;
 pub use runtime::ContainerRuntime;

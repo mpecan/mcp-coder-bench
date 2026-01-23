@@ -30,7 +30,9 @@ pub mod config;
 pub mod container;
 pub mod metrics;
 pub mod progress;
+pub mod prompt;
 pub mod report;
+pub mod workspace;
 
 pub use config::BenchmarkConfig;
 pub use metrics::{RunMetrics, ScenarioSummary, TokenMetrics};
