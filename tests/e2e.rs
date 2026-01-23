@@ -200,6 +200,65 @@ fn test_e2e_validate_missing_config() {
     );
 }
 
+/// E2E test: Runtime connection and build context creation work
+#[tokio::test]
+#[ignore]
+async fn test_e2e_runtime_and_build_context() {
+    use mcp_coder_bench::config::Scenario;
+    use mcp_coder_bench::container::{ContainerRuntime, ImageBuilder};
+
+    let runtime_name = match available_runtime() {
+        Some(r) => r,
+        None => {
+            eprintln!("Skipping E2E test: no container runtime available");
+            return;
+        }
+    };
+
+    // Detect and connect to runtime
+    let runtime = ContainerRuntime::detect(runtime_name)
+        .await
+        .expect("Failed to detect runtime");
+
+    println!("Using runtime: {}", runtime.name());
+
+    let client = runtime.connect().await.expect("Failed to connect to runtime");
+
+    // Verify we can ping the runtime
+    client.ping().await.expect("Failed to ping runtime");
+    println!("Runtime ping successful");
+
+    // Create a test scenario
+    let scenario = Scenario {
+        name: "test-build".to_string(),
+        description: "Test scenario for image building".to_string(),
+        mcp_config: Default::default(),
+        env: Default::default(),
+    };
+
+    // Verify we can create a build context
+    let image_builder = ImageBuilder::new_dummy();
+    let context = image_builder
+        .create_build_context(&scenario)
+        .expect("Failed to create build context");
+
+    // Verify the context contains a Dockerfile
+    assert!(!context.is_empty(), "Build context should not be empty");
+    println!("Build context created: {} bytes", context.len());
+
+    // Check if the benchmark image already exists
+    let image_tag = "mcp-coder-bench:latest";
+    let exists = client
+        .image_exists(image_tag)
+        .await
+        .expect("Failed to check image");
+    println!(
+        "Image {} exists: {}",
+        image_tag,
+        if exists { "yes" } else { "no" }
+    );
+}
+
 /// E2E test: Dry-run flag works
 #[test]
 #[ignore]
