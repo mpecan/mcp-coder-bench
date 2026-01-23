@@ -3,12 +3,14 @@
 use anyhow::Result;
 use console::style;
 use tabled::{
-    settings::{object::Columns, Alignment, Modify, Style},
     Table, Tabled,
+    settings::{Alignment, Modify, Style, object::Columns},
 };
 
 use crate::metrics::{Comparison, RunMetrics, ScenarioSummary};
-use crate::progress::display::{format_cost, format_duration, format_percent_change, format_tokens};
+use crate::progress::display::{
+    format_cost, format_duration, format_percent_change, format_tokens,
+};
 
 /// Summary row for table display
 #[derive(Tabled)]
@@ -135,21 +137,13 @@ pub fn print_summary(metrics: &[RunMetrics]) -> Result<()> {
         let avg_cost = total_cost / runs.len() as f64;
         let success_count = runs.iter().filter(|r| r.success).count();
 
-        println!(
-            "{}: {} runs",
-            style(*scenario).bold().white(),
-            runs.len()
-        );
+        println!("{}: {} runs", style(*scenario).bold().white(), runs.len());
         println!(
             "  {} {} tokens (avg)",
             style("Tokens:").dim(),
             format_tokens(avg_tokens)
         );
-        println!(
-            "  {} {} (avg)",
-            style("Cost:").dim(),
-            format_cost(avg_cost)
-        );
+        println!("  {} {} (avg)", style("Cost:").dim(), format_cost(avg_cost));
         println!(
             "  {} {}/{}",
             style("Success:").dim(),

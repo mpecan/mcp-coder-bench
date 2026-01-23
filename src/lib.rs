@@ -28,6 +28,7 @@
 pub mod cli;
 pub mod config;
 pub mod container;
+pub mod errors;
 pub mod metrics;
 pub mod progress;
 pub mod prompt;
@@ -35,4 +36,5 @@ pub mod report;
 pub mod workspace;
 
 pub use config::BenchmarkConfig;
+pub use errors::{BenchError, is_transient_error};
 pub use metrics::{RunMetrics, ScenarioSummary, TokenMetrics};

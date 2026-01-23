@@ -75,8 +75,8 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
 
 /// Filter outliers from metrics using IQR method
 fn filter_outliers(metrics: &[RunMetrics]) -> Vec<RunMetrics> {
-    use std::collections::HashMap;
     use crate::metrics::statistics;
+    use std::collections::HashMap;
 
     // Group by scenario
     let mut by_scenario: HashMap<String, Vec<&RunMetrics>> = HashMap::new();
@@ -146,19 +146,17 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
                 let run_path = run_entry.path();
                 if run_path.extension().is_some_and(|ext| ext == "json") {
                     match tokio::fs::read_to_string(&run_path).await {
-                        Ok(content) => {
-                            match serde_json::from_str::<RunMetrics>(&content) {
-                                Ok(run_metrics) => metrics.push(run_metrics),
-                                Err(e) => {
-                                    eprintln!(
-                                        "{} Failed to parse {:?}: {}",
-                                        console::style("Warning:").yellow(),
-                                        run_path,
-                                        e
-                                    );
-                                }
+                        Ok(content) => match serde_json::from_str::<RunMetrics>(&content) {
+                            Ok(run_metrics) => metrics.push(run_metrics),
+                            Err(e) => {
+                                eprintln!(
+                                    "{} Failed to parse {:?}: {}",
+                                    console::style("Warning:").yellow(),
+                                    run_path,
+                                    e
+                                );
                             }
-                        }
+                        },
                         Err(e) => {
                             eprintln!(
                                 "{} Failed to read {:?}: {}",

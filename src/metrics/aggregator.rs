@@ -91,24 +91,25 @@ impl Aggregator {
         let tool_usage = Self::aggregate_tool_usage(runs);
 
         // Calculate advanced statistics if requested
-        let (ci_tokens, ci_cost, outlier_runs, token_distribution) = if include_stats && runs.len() >= 2 {
-            let token_values: Vec<f64> = runs.iter().map(|r| r.tokens.total() as f64).collect();
-            let cost_values: Vec<f64> = runs.iter().map(|r| r.cost_usd).collect();
+        let (ci_tokens, ci_cost, outlier_runs, token_distribution) =
+            if include_stats && runs.len() >= 2 {
+                let token_values: Vec<f64> = runs.iter().map(|r| r.tokens.total() as f64).collect();
+                let cost_values: Vec<f64> = runs.iter().map(|r| r.cost_usd).collect();
 
-            let ci_t = statistics::confidence_interval(&token_values, confidence_level);
-            let ci_c = statistics::confidence_interval(&cost_values, confidence_level);
-            let outliers = statistics::detect_outliers_iqr(&token_values);
-            let distribution = statistics::histogram(&token_values, 10);
+                let ci_t = statistics::confidence_interval(&token_values, confidence_level);
+                let ci_c = statistics::confidence_interval(&cost_values, confidence_level);
+                let outliers = statistics::detect_outliers_iqr(&token_values);
+                let distribution = statistics::histogram(&token_values, 10);
 
-            (
-                Some(ConfidenceIntervalData::from(ci_t)),
-                Some(ConfidenceIntervalData::from(ci_c)),
-                outliers.outlier_indices,
-                Some(distribution),
-            )
-        } else {
-            (None, None, Vec::new(), None)
-        };
+                (
+                    Some(ConfidenceIntervalData::from(ci_t)),
+                    Some(ConfidenceIntervalData::from(ci_c)),
+                    outliers.outlier_indices,
+                    Some(distribution),
+                )
+            } else {
+                (None, None, Vec::new(), None)
+            };
 
         ScenarioSummary {
             scenario: scenario.to_string(),

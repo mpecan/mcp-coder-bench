@@ -8,6 +8,8 @@ mod types;
 
 pub use aggregator::Aggregator;
 pub use collector::MetricsCollector;
-pub use comparison::{Comparison, MultiComparison, BestPerformers, SignificanceData, ComparisonDelta};
+pub use comparison::{
+    BestPerformers, Comparison, ComparisonDelta, MultiComparison, SignificanceData,
+};
 pub use statistics::*;
 pub use types::*;

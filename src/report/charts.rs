@@ -61,7 +61,10 @@ pub fn ascii_bar_chart(data: &[(String, f64)], title: &str, width: usize) -> Str
             String::new()
         };
 
-        output.push_str(&format!("{} {} {}{}\n", padded_label, bar, formatted_value, change_str));
+        output.push_str(&format!(
+            "{} {} {}{}\n",
+            padded_label, bar, formatted_value, change_str
+        ));
     }
 
     output
@@ -81,7 +84,12 @@ pub fn ascii_bar_chart(data: &[(String, f64)], title: &str, width: usize) -> Str
 /// └────────────────────────────────────────┘
 ///  10k        20k        30k        40k
 /// ```
-pub fn ascii_histogram(distribution: &DistributionData, title: &str, width: usize, height: usize) -> String {
+pub fn ascii_histogram(
+    distribution: &DistributionData,
+    title: &str,
+    width: usize,
+    height: usize,
+) -> String {
     if distribution.buckets.is_empty() {
         return String::new();
     }
@@ -89,10 +97,19 @@ pub fn ascii_histogram(distribution: &DistributionData, title: &str, width: usiz
     let mut output = String::new();
 
     // Title with stats
-    output.push_str(&format!("{} (median: {})\n", title, format_number(distribution.median)));
+    output.push_str(&format!(
+        "{} (median: {})\n",
+        title,
+        format_number(distribution.median)
+    ));
 
     // Find max count for scaling
-    let max_count = distribution.buckets.iter().map(|b| b.count).max().unwrap_or(1);
+    let max_count = distribution
+        .buckets
+        .iter()
+        .map(|b| b.count)
+        .max()
+        .unwrap_or(1);
 
     // Determine how many buckets to show (max = width - 2 for borders)
     let buckets_to_show = distribution.buckets.len().min(width.saturating_sub(2));
@@ -196,7 +213,10 @@ pub fn ascii_comparison_chart(scenarios: &[(&str, f64)], title: &str, width: usi
             }
         };
 
-        output.push_str(&format!("{} {} {}{}\n", padded_label, bar, formatted_value, comparison));
+        output.push_str(&format!(
+            "{} {} {}{}\n",
+            padded_label, bar, formatted_value, comparison
+        ));
     }
 
     output
@@ -244,11 +264,31 @@ mod tests {
     fn test_ascii_histogram() {
         let distribution = DistributionData {
             buckets: vec![
-                HistogramBucket { lower: 0.0, upper: 10.0, count: 2 },
-                HistogramBucket { lower: 10.0, upper: 20.0, count: 5 },
-                HistogramBucket { lower: 20.0, upper: 30.0, count: 8 },
-                HistogramBucket { lower: 30.0, upper: 40.0, count: 4 },
-                HistogramBucket { lower: 40.0, upper: 50.0, count: 1 },
+                HistogramBucket {
+                    lower: 0.0,
+                    upper: 10.0,
+                    count: 2,
+                },
+                HistogramBucket {
+                    lower: 10.0,
+                    upper: 20.0,
+                    count: 5,
+                },
+                HistogramBucket {
+                    lower: 20.0,
+                    upper: 30.0,
+                    count: 8,
+                },
+                HistogramBucket {
+                    lower: 30.0,
+                    upper: 40.0,
+                    count: 4,
+                },
+                HistogramBucket {
+                    lower: 40.0,
+                    upper: 50.0,
+                    count: 1,
+                },
             ],
             min: 0.0,
             max: 50.0,
@@ -267,11 +307,7 @@ mod tests {
 
     #[test]
     fn test_ascii_comparison_chart() {
-        let scenarios = vec![
-            ("baseline", 1.23),
-            ("with-mcp", 0.95),
-            ("no-cache", 1.56),
-        ];
+        let scenarios = vec![("baseline", 1.23), ("with-mcp", 0.95), ("no-cache", 1.56)];
 
         let chart = ascii_comparison_chart(&scenarios, "Cost Comparison", 50);
 

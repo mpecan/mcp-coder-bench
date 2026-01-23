@@ -3,7 +3,8 @@
 use anyhow::{Context, Result};
 use console::style;
 use indicatif::MultiProgress;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -80,11 +81,7 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
     });
     tokio::fs::create_dir_all(&output_dir).await?;
 
-    println!(
-        "{} {:?}",
-        style("Output:").bold().cyan(),
-        output_dir
-    );
+    println!("{} {:?}", style("Output:").bold().cyan(), output_dir);
     println!();
 
     // Create executor
@@ -92,7 +89,7 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
     let executor = Arc::new(executor);
 
     // Create workspace manager for resetting between runs
-    let reset_strategy = ResetStrategy::from_str(&config.task.reset_strategy);
+    let reset_strategy = ResetStrategy::from_str(&config.task.reset_strategy).unwrap();
     let workspace_manager = WorkspaceManager::new(&config.task.workspace, reset_strategy).await?;
     let workspace_manager = Arc::new(Mutex::new(workspace_manager));
 
@@ -118,7 +115,8 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
             break;
         }
 
-        let scenario_progress = progress_display.create_scenario_progress(&scenario.name, runs_per_scenario as u64);
+        let scenario_progress =
+            progress_display.create_scenario_progress(&scenario.name, runs_per_scenario as u64);
 
         let mut handles = Vec::new();
 
@@ -171,11 +169,7 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
                     if err_str.contains("cancelled") {
                         cancelled = true;
                     } else {
-                        eprintln!(
-                            "{} Run failed: {}",
-                            style("Warning:").yellow().bold(),
-                            e
-                        );
+                        eprintln!("{} Run failed: {}", style("Warning:").yellow().bold(), e);
                     }
                 }
             }
@@ -221,7 +215,7 @@ async fn execute_single_run(
     executor: &ContainerExecutor,
     scenario: &Scenario,
     run_number: u32,
-    output_dir: &PathBuf,
+    output_dir: &Path,
     verbose: bool,
     cancel_token: CancellationToken,
 ) -> Result<RunMetrics> {
@@ -232,7 +226,9 @@ async fn execute_single_run(
     }
 
     // Execute container
-    let output = executor.run(scenario, &run_id, run_number, cancel_token).await?;
+    let output = executor
+        .run(scenario, &run_id, run_number, cancel_token)
+        .await?;
 
     // Save raw output
     let run_dir = output_dir.join(&scenario.name);

@@ -41,8 +41,12 @@ pub fn format_summaries_with_options(
 
     // Summary table
     output.push_str("## Summary\n\n");
-    output.push_str("| Scenario | Runs | Avg Tokens | Std Dev | Avg Cost | Avg Time | Success Rate |\n");
-    output.push_str("|----------|------|------------|---------|----------|----------|-------------|\n");
+    output.push_str(
+        "| Scenario | Runs | Avg Tokens | Std Dev | Avg Cost | Avg Time | Success Rate |\n",
+    );
+    output.push_str(
+        "|----------|------|------------|---------|----------|----------|-------------|\n",
+    );
 
     for s in summaries {
         output.push_str(&format!(
@@ -123,8 +127,12 @@ pub fn format_comparison_with_options(
 
     // Delta table
     output.push_str("## Comparison Results\n\n");
-    output.push_str("| Baseline | Comparison | Token Δ | Token % | Cost Δ | Cost % | Time Δ | Time % |\n");
-    output.push_str("|----------|------------|---------|---------|--------|--------|--------|--------|\n");
+    output.push_str(
+        "| Baseline | Comparison | Token Δ | Token % | Cost Δ | Cost % | Time Δ | Time % |\n",
+    );
+    output.push_str(
+        "|----------|------------|---------|---------|--------|--------|--------|--------|\n",
+    );
 
     for delta in &comparison.deltas {
         let token_sign = if delta.token_delta >= 0 { "+" } else { "" };
@@ -154,7 +162,11 @@ pub fn format_comparison_with_options(
     output.push('\n');
 
     // Statistical Significance (if available)
-    if comparison.deltas.iter().any(|d| d.token_significance.is_some()) {
+    if comparison
+        .deltas
+        .iter()
+        .any(|d| d.token_significance.is_some())
+    {
         output.push_str(&format_significance_section(comparison));
     }
 
@@ -190,11 +202,7 @@ pub fn format_comparison_with_options(
 
         output.push_str(&format!(
             "- **{} vs {}**: {} ({}){}\n",
-            delta.comparison_scenario,
-            delta.baseline_scenario,
-            token_change,
-            cost_change,
-            sig_note
+            delta.comparison_scenario, delta.baseline_scenario, token_change, cost_change, sig_note
         ));
     }
 
@@ -274,7 +282,11 @@ fn format_charts_section(summaries: &[ScenarioSummary]) -> String {
         .map(|s| (s.scenario.clone(), s.avg_cost_usd * 1000.0)) // Scale to mUSD for better display
         .collect();
 
-    output.push_str(&charts::ascii_bar_chart(&cost_data, "Cost by Scenario (mUSD)", 50));
+    output.push_str(&charts::ascii_bar_chart(
+        &cost_data,
+        "Cost by Scenario (mUSD)",
+        50,
+    ));
     output.push_str("```\n\n");
 
     output
@@ -460,7 +472,11 @@ fn format_comparison_charts(comparison: &Comparison) -> String {
         scenarios.push((s.scenario.as_str(), s.avg_tokens.total() as f64));
     }
 
-    output.push_str(&charts::ascii_comparison_chart(&scenarios, "Token Comparison", 50));
+    output.push_str(&charts::ascii_comparison_chart(
+        &scenarios,
+        "Token Comparison",
+        50,
+    ));
     output.push_str("```\n\n");
 
     output

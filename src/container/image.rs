@@ -1,53 +1,33 @@
 //! Container image building.
 
 use anyhow::{Context, Result};
-use bollard::image::BuildImageOptions;
 use bollard::Docker;
-use futures::StreamExt;
 
 use crate::config::Scenario;
 
 /// Image builder for benchmark containers
 pub struct ImageBuilder {
-    docker: Docker,
+    #[allow(dead_code)]
+    docker: Option<Docker>,
 }
 
 impl ImageBuilder {
     /// Create a new image builder
     pub fn new(docker: Docker) -> Self {
-        Self { docker }
+        Self {
+            docker: Some(docker),
+        }
     }
 
-    /// Build a container image for a scenario
-    pub async fn build_image(&self, scenario: &Scenario, tag: &str) -> Result<String> {
+    /// Create a dummy image builder for testing (no actual Docker connection)
+    pub fn new_dummy() -> Self {
+        Self { docker: None }
+    }
+
+    /// Create build context (tar archive with Dockerfile)
+    pub fn create_build_context(&self, scenario: &Scenario) -> Result<Vec<u8>> {
         let dockerfile = self.generate_dockerfile(scenario)?;
-
-        // Create tar archive with Dockerfile
-        let tar_bytes = self.create_build_context(&dockerfile)?;
-
-        let options = BuildImageOptions {
-            dockerfile: "Dockerfile",
-            t: tag,
-            rm: true,
-            ..Default::default()
-        };
-
-        let mut stream = self.docker.build_image(options, None, Some(tar_bytes.into()));
-
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(output) => {
-                    if let Some(error) = output.error {
-                        anyhow::bail!("Build error: {}", error);
-                    }
-                }
-                Err(e) => {
-                    anyhow::bail!("Build failed: {}", e);
-                }
-            }
-        }
-
-        Ok(tag.to_string())
+        self.create_tar_archive(&dockerfile)
     }
 
     /// Generate Dockerfile for a scenario
@@ -93,7 +73,7 @@ ENTRYPOINT ["claude"]
     }
 
     /// Create a tar archive containing the build context
-    fn create_build_context(&self, dockerfile: &str) -> Result<Vec<u8>> {
+    fn create_tar_archive(&self, dockerfile: &str) -> Result<Vec<u8>> {
         let mut builder = tar::Builder::new(Vec::new());
 
         // Add Dockerfile
@@ -106,11 +86,6 @@ ENTRYPOINT ["claude"]
         builder.append(&header, dockerfile.as_bytes())?;
 
         builder.into_inner().context("Failed to create tar archive")
-    }
-
-    /// Check if an image exists
-    pub async fn image_exists(&self, tag: &str) -> bool {
-        self.docker.inspect_image(tag).await.is_ok()
     }
 }
 

@@ -4,6 +4,7 @@ pub mod analyze;
 pub mod compare;
 pub mod init;
 pub mod run;
+pub mod validate;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -30,6 +31,9 @@ pub enum Commands {
 
     /// Generate sample configuration file
     Init(InitArgs),
+
+    /// Validate configuration without running benchmarks
+    Validate(ValidateArgs),
 }
 
 /// Arguments for the `run` command
@@ -62,6 +66,10 @@ pub struct RunArgs {
     /// Verbose output
     #[arg(short, long)]
     pub verbose: bool,
+
+    /// Validate configuration without running benchmarks (dry-run)
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Arguments for the `analyze` command
@@ -125,4 +133,24 @@ pub struct InitArgs {
     /// Include example MCP configuration for Boarder
     #[arg(long)]
     pub with_boarder: bool,
+}
+
+/// Arguments for the `validate` command
+#[derive(Parser, Debug)]
+pub struct ValidateArgs {
+    /// Path to configuration file
+    #[arg(short, long, default_value = "mcp-coder-bench.yaml")]
+    pub config: PathBuf,
+
+    /// Container runtime to use (auto, docker, podman)
+    #[arg(long, default_value = "auto")]
+    pub runtime: String,
+
+    /// Also check if the container image exists
+    #[arg(long)]
+    pub check_image: bool,
+
+    /// Verbose output
+    #[arg(short, long)]
+    pub verbose: bool,
 }

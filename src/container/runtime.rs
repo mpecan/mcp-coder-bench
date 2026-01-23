@@ -1,7 +1,9 @@
 //! Container runtime detection and abstraction.
 
 use anyhow::{Context, Result};
-use bollard::Docker;
+use std::sync::Arc;
+
+use super::client::{BollardClient, DockerClient};
 
 /// Supported container runtimes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +49,9 @@ impl ContainerRuntime {
 
     /// Check if Docker is available
     async fn check_docker() -> Result<()> {
-        let docker = Docker::connect_with_local_defaults()
-            .context("Failed to connect to Docker")?;
+        let client = BollardClient::connect_local().context("Failed to connect to Docker")?;
 
-        docker
+        client
             .ping()
             .await
             .context("Docker daemon is not responding")?;
@@ -74,10 +75,10 @@ impl ContainerRuntime {
             )
         };
 
-        let docker = Docker::connect_with_socket(&podman_socket, 120, bollard::API_DEFAULT_VERSION)
-            .context("Failed to connect to Podman")?;
+        let client =
+            BollardClient::connect_socket(&podman_socket).context("Failed to connect to Podman")?;
 
-        docker
+        client
             .ping()
             .await
             .context("Podman daemon is not responding")?;
@@ -86,10 +87,12 @@ impl ContainerRuntime {
     }
 
     /// Get connection for this runtime
-    pub async fn connect(&self) -> Result<Docker> {
+    pub async fn connect(&self) -> Result<Arc<dyn DockerClient>> {
         match self {
             ContainerRuntime::Docker => {
-                Docker::connect_with_local_defaults().context("Failed to connect to Docker")
+                let client =
+                    BollardClient::connect_local().context("Failed to connect to Docker")?;
+                Ok(Arc::new(client))
             }
             ContainerRuntime::Podman => {
                 let podman_socket = if cfg!(target_os = "macos") {
@@ -104,8 +107,9 @@ impl ContainerRuntime {
                     )
                 };
 
-                Docker::connect_with_socket(&podman_socket, 120, bollard::API_DEFAULT_VERSION)
-                    .context("Failed to connect to Podman")
+                let client = BollardClient::connect_socket(&podman_socket)
+                    .context("Failed to connect to Podman")?;
+                Ok(Arc::new(client))
             }
         }
     }

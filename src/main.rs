@@ -23,9 +23,23 @@ async fn main() -> Result<()> {
     });
 
     match cli.command {
-        Commands::Run(args) => mcp_coder_bench::cli::run::execute(args, cancel_token).await,
+        Commands::Run(args) => {
+            // Handle --dry-run as alias for validate
+            if args.dry_run {
+                let validate_args = mcp_coder_bench::cli::ValidateArgs {
+                    config: args.config,
+                    runtime: args.runtime,
+                    check_image: false,
+                    verbose: args.verbose,
+                };
+                mcp_coder_bench::cli::validate::execute(validate_args).await
+            } else {
+                mcp_coder_bench::cli::run::execute(args, cancel_token).await
+            }
+        }
         Commands::Analyze(args) => mcp_coder_bench::cli::analyze::execute(args).await,
         Commands::Compare(args) => mcp_coder_bench::cli::compare::execute(args).await,
         Commands::Init(args) => mcp_coder_bench::cli::init::execute(args),
+        Commands::Validate(args) => mcp_coder_bench::cli::validate::execute(args).await,
     }
 }

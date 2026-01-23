@@ -46,7 +46,6 @@ pub struct ComparisonDelta {
     pub time_percent_change: f64,
 
     // --- Phase 3 additions (optional for backward compatibility) ---
-
     /// Statistical significance of token difference
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_significance: Option<SignificanceData>,
@@ -189,27 +188,28 @@ impl Comparison {
         };
 
         // Calculate significance if we have raw metrics
-        let (token_significance, cost_significance) =
-            if let (Some(b_runs), Some(c_runs)) = (baseline_runs, comparison_runs) {
-                if b_runs.len() >= 2 && c_runs.len() >= 2 {
-                    let b_tokens: Vec<f64> = b_runs.iter().map(|r| r.tokens.total() as f64).collect();
-                    let c_tokens: Vec<f64> = c_runs.iter().map(|r| r.tokens.total() as f64).collect();
-                    let b_costs: Vec<f64> = b_runs.iter().map(|r| r.cost_usd).collect();
-                    let c_costs: Vec<f64> = c_runs.iter().map(|r| r.cost_usd).collect();
+        let (token_significance, cost_significance) = if let (Some(b_runs), Some(c_runs)) =
+            (baseline_runs, comparison_runs)
+        {
+            if b_runs.len() >= 2 && c_runs.len() >= 2 {
+                let b_tokens: Vec<f64> = b_runs.iter().map(|r| r.tokens.total() as f64).collect();
+                let c_tokens: Vec<f64> = c_runs.iter().map(|r| r.tokens.total() as f64).collect();
+                let b_costs: Vec<f64> = b_runs.iter().map(|r| r.cost_usd).collect();
+                let c_costs: Vec<f64> = c_runs.iter().map(|r| r.cost_usd).collect();
 
-                    let token_sig = statistics::welch_t_test(&b_tokens, &c_tokens);
-                    let cost_sig = statistics::welch_t_test(&b_costs, &c_costs);
+                let token_sig = statistics::welch_t_test(&b_tokens, &c_tokens);
+                let cost_sig = statistics::welch_t_test(&b_costs, &c_costs);
 
-                    (
-                        Some(SignificanceData::from(token_sig)),
-                        Some(SignificanceData::from(cost_sig)),
-                    )
-                } else {
-                    (None, None)
-                }
+                (
+                    Some(SignificanceData::from(token_sig)),
+                    Some(SignificanceData::from(cost_sig)),
+                )
             } else {
                 (None, None)
-            };
+            }
+        } else {
+            (None, None)
+        };
 
         ComparisonDelta {
             baseline_scenario: baseline.scenario.clone(),

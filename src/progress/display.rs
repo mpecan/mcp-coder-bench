@@ -34,7 +34,9 @@ impl ProgressDisplay {
         let pb = self.multi.add(ProgressBar::new(runs));
         pb.set_style(
             ProgressStyle::default_bar()
-                .template("  {spinner:.blue} {prefix:.bold}: [{bar:30.yellow/dim}] {pos}/{len} {msg}")
+                .template(
+                    "  {spinner:.blue} {prefix:.bold}: [{bar:30.yellow/dim}] {pos}/{len} {msg}",
+                )
                 .unwrap()
                 .progress_chars("=>-"),
         );

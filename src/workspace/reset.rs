@@ -17,15 +17,16 @@ pub enum ResetStrategy {
     None,
 }
 
-impl ResetStrategy {
-    /// Parse a reset strategy from a string
-    pub fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
+impl std::str::FromStr for ResetStrategy {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_lowercase().as_str() {
             "git" => ResetStrategy::Git,
             "copy" => ResetStrategy::Copy,
             "none" => ResetStrategy::None,
             _ => ResetStrategy::Git, // Default to git
-        }
+        })
     }
 }
 
@@ -48,10 +49,8 @@ impl WorkspaceManager {
 
         // For Copy strategy, create a backup
         let backup_path = if strategy == ResetStrategy::Copy {
-            let backup = std::env::temp_dir().join(format!(
-                "mcp-bench-backup-{}",
-                uuid::Uuid::new_v4()
-            ));
+            let backup =
+                std::env::temp_dir().join(format!("mcp-bench-backup-{}", uuid::Uuid::new_v4()));
 
             // Create backup using rsync or cp -r
             Self::copy_directory(&workspace_path, &backup).await?;
@@ -120,9 +119,10 @@ impl WorkspaceManager {
 
     /// Reset by copying from backup
     async fn reset_copy(&self) -> Result<()> {
-        let backup = self.backup_path.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("No backup path available for copy reset")
-        })?;
+        let backup = self
+            .backup_path
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No backup path available for copy reset"))?;
 
         // Clear workspace
         Self::clear_directory(&self.workspace_path).await?;
@@ -205,15 +205,31 @@ impl Drop for WorkspaceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn test_reset_strategy_from_str() {
-        assert_eq!(ResetStrategy::from_str("git"), ResetStrategy::Git);
-        assert_eq!(ResetStrategy::from_str("GIT"), ResetStrategy::Git);
-        assert_eq!(ResetStrategy::from_str("copy"), ResetStrategy::Copy);
-        assert_eq!(ResetStrategy::from_str("COPY"), ResetStrategy::Copy);
-        assert_eq!(ResetStrategy::from_str("none"), ResetStrategy::None);
-        assert_eq!(ResetStrategy::from_str("NONE"), ResetStrategy::None);
-        assert_eq!(ResetStrategy::from_str("invalid"), ResetStrategy::Git); // Default
+        assert_eq!(ResetStrategy::from_str("git").unwrap(), ResetStrategy::Git);
+        assert_eq!(ResetStrategy::from_str("GIT").unwrap(), ResetStrategy::Git);
+        assert_eq!(
+            ResetStrategy::from_str("copy").unwrap(),
+            ResetStrategy::Copy
+        );
+        assert_eq!(
+            ResetStrategy::from_str("COPY").unwrap(),
+            ResetStrategy::Copy
+        );
+        assert_eq!(
+            ResetStrategy::from_str("none").unwrap(),
+            ResetStrategy::None
+        );
+        assert_eq!(
+            ResetStrategy::from_str("NONE").unwrap(),
+            ResetStrategy::None
+        );
+        assert_eq!(
+            ResetStrategy::from_str("invalid").unwrap(),
+            ResetStrategy::Git
+        ); // Default
     }
 }

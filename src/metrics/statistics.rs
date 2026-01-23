@@ -266,8 +266,7 @@ pub fn welch_t_test(sample1: &[f64], sample2: &[f64]) -> SignificanceResult {
 
     // Welch-Satterthwaite degrees of freedom
     let df_num = ((var1 / n1) + (var2 / n2)).powi(2);
-    let df_denom =
-        ((var1 / n1).powi(2) / (n1 - 1.0)) + ((var2 / n2).powi(2) / (n2 - 1.0));
+    let df_denom = ((var1 / n1).powi(2) / (n1 - 1.0)) + ((var2 / n2).powi(2) / (n2 - 1.0));
 
     let df = if df_denom > 0.0 {
         (df_num / df_denom).floor() as usize

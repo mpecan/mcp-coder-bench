@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Root configuration for a benchmark
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,7 +27,7 @@ pub struct BenchmarkConfig {
 
 impl BenchmarkConfig {
     /// Load configuration from a file
-    pub fn load(path: &PathBuf) -> anyhow::Result<Self> {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
         super::ConfigLoader::load(path)
     }
 }
@@ -121,6 +121,10 @@ pub struct ExecutionConfig {
     /// Container runtime preference
     #[serde(default = "default_runtime")]
     pub container_runtime: String,
+
+    /// Retry configuration for transient failures
+    #[serde(default)]
+    pub retry: crate::container::retry::RetryConfig,
 }
 
 fn default_runs() -> usize {
@@ -141,6 +145,7 @@ impl Default for ExecutionConfig {
             runs_per_scenario: default_runs(),
             parallelism: default_parallelism(),
             container_runtime: default_runtime(),
+            retry: crate::container::retry::RetryConfig::default(),
         }
     }
 }

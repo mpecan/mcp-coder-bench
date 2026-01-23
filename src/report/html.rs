@@ -293,7 +293,10 @@ fn format_results_table(summaries: &[ScenarioSummary]) -> String {
         html.push_str(&format!("<td>{}</td>", s.scenario));
         html.push_str(&format!("<td>{}</td>", s.run_count));
         html.push_str(&format!("<td>{}</td>", format_tokens(s.avg_tokens.total())));
-        html.push_str(&format!("<td>±{}</td>", format_tokens(s.stddev_total_tokens as u64)));
+        html.push_str(&format!(
+            "<td>±{}</td>",
+            format_tokens(s.stddev_total_tokens as u64)
+        ));
         html.push_str(&format!("<td>${:.4}</td>", s.avg_cost_usd));
         html.push_str(&format!("<td>{:.1}s</td>", s.avg_wall_time_seconds));
         html.push_str(&format!("<td>{:.0}%</td>", s.success_rate * 100.0));
@@ -358,8 +361,16 @@ fn format_comparison_summary(comparison: &Comparison) -> String {
 
     let delta = &comparison.deltas[0];
 
-    let token_class = if delta.token_delta < 0 { "positive" } else { "negative" };
-    let cost_class = if delta.cost_delta < 0.0 { "positive" } else { "negative" };
+    let token_class = if delta.token_delta < 0 {
+        "positive"
+    } else {
+        "negative"
+    };
+    let cost_class = if delta.cost_delta < 0.0 {
+        "positive"
+    } else {
+        "negative"
+    };
 
     html.push_str("<div class=\"metrics\">\n");
     html.push_str(&format!(
@@ -378,7 +389,11 @@ fn format_comparison_summary(comparison: &Comparison) -> String {
 
     // Add significance info if available
     if let Some(sig) = &delta.token_significance {
-        let sig_class = if sig.is_significant { "significant" } else { "" };
+        let sig_class = if sig.is_significant {
+            "significant"
+        } else {
+            ""
+        };
         html.push_str(&format!(
             "<p class=\"{}\">Statistical Significance: p={:.3} ({}), Effect Size: {} (d={:.2})</p>\n",
             sig_class,
@@ -410,19 +425,30 @@ fn format_deltas_table(comparison: &Comparison) -> String {
         html.push_str(&format!("<td>{}</td>", delta.baseline_scenario));
         html.push_str(&format!("<td>{}</td>", delta.comparison_scenario));
 
-        let token_class = if delta.token_delta < 0 { "positive" } else { "negative" };
+        let token_class = if delta.token_delta < 0 {
+            "positive"
+        } else {
+            "negative"
+        };
         html.push_str(&format!(
             "<td class=\"{}\">{:+} ({:+.1}%)</td>",
             token_class, delta.token_delta, delta.token_percent_change
         ));
 
-        let cost_class = if delta.cost_delta < 0.0 { "positive" } else { "negative" };
+        let cost_class = if delta.cost_delta < 0.0 {
+            "positive"
+        } else {
+            "negative"
+        };
         html.push_str(&format!(
             "<td class=\"{}\">{:+.4} ({:+.1}%)</td>",
             cost_class, delta.cost_delta, delta.cost_percent_change
         ));
 
-        html.push_str(&format!("<td>{:+.1}s ({:+.1}%)</td>", delta.time_delta, delta.time_percent_change));
+        html.push_str(&format!(
+            "<td>{:+.1}s ({:+.1}%)</td>",
+            delta.time_delta, delta.time_percent_change
+        ));
         html.push_str("</tr>\n");
     }
 
@@ -491,7 +517,11 @@ pub fn svg_bar_chart(data: &[(&str, f64)], unit: &str, width: u32, _height: u32)
 }
 
 /// Generate an SVG histogram
-pub fn svg_histogram(distribution: &crate::metrics::statistics::DistributionData, width: u32, height: u32) -> String {
+pub fn svg_histogram(
+    distribution: &crate::metrics::statistics::DistributionData,
+    width: u32,
+    height: u32,
+) -> String {
     if distribution.buckets.is_empty() {
         return String::new();
     }
@@ -499,7 +529,12 @@ pub fn svg_histogram(distribution: &crate::metrics::statistics::DistributionData
     let margin = 30;
     let chart_width = width;
     let chart_height = height;
-    let max_count = distribution.buckets.iter().map(|b| b.count).max().unwrap_or(1);
+    let max_count = distribution
+        .buckets
+        .iter()
+        .map(|b| b.count)
+        .max()
+        .unwrap_or(1);
     let bucket_width = (chart_width - 2 * margin) / distribution.buckets.len() as u32;
 
     let mut svg = format!(

@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use console::style;
 use std::path::Path;
 
-use crate::metrics::{Aggregator, Comparison, RunMetrics};
 use crate::metrics::comparison::MultiComparison;
+use crate::metrics::{Aggregator, Comparison, RunMetrics};
 use crate::report;
 use crate::report::markdown::MarkdownOptions;
 
@@ -91,7 +91,9 @@ pub async fn execute(args: CompareArgs) -> Result<()> {
         match args.format.as_str() {
             "json" => report::json::format_comparison(&comparison)?,
             "csv" => report::csv::format_comparison(&comparison)?,
-            "markdown" => report::markdown::format_comparison_with_options(&comparison, &md_options)?,
+            "markdown" => {
+                report::markdown::format_comparison_with_options(&comparison, &md_options)?
+            }
             "html" => report::html::format_comparison(&comparison)?,
             _ => report::terminal::format_comparison(&comparison)?,
         }
@@ -133,9 +135,15 @@ fn format_multi_comparison_markdown(multi: &MultiComparison) -> String {
 
     // Best performers
     output.push_str("## Best Performers\n\n");
-    output.push_str(&format!("- **Lowest Tokens:** {}\n", multi.best.lowest_tokens));
+    output.push_str(&format!(
+        "- **Lowest Tokens:** {}\n",
+        multi.best.lowest_tokens
+    ));
     output.push_str(&format!("- **Lowest Cost:** {}\n", multi.best.lowest_cost));
-    output.push_str(&format!("- **Fastest Time:** {}\n", multi.best.fastest_time));
+    output.push_str(&format!(
+        "- **Fastest Time:** {}\n",
+        multi.best.fastest_time
+    ));
     output.push('\n');
 
     // Summary table
@@ -187,26 +195,52 @@ fn format_multi_comparison_html(multi: &MultiComparison) -> String {
 
     // Best performers
     html.push_str("<h2>Best Performers</h2>\n<ul>\n");
-    html.push_str(&format!("<li><strong>Lowest Tokens:</strong> <span class=\"best\">{}</span></li>\n", multi.best.lowest_tokens));
-    html.push_str(&format!("<li><strong>Lowest Cost:</strong> <span class=\"best\">{}</span></li>\n", multi.best.lowest_cost));
-    html.push_str(&format!("<li><strong>Fastest Time:</strong> <span class=\"best\">{}</span></li>\n", multi.best.fastest_time));
+    html.push_str(&format!(
+        "<li><strong>Lowest Tokens:</strong> <span class=\"best\">{}</span></li>\n",
+        multi.best.lowest_tokens
+    ));
+    html.push_str(&format!(
+        "<li><strong>Lowest Cost:</strong> <span class=\"best\">{}</span></li>\n",
+        multi.best.lowest_cost
+    ));
+    html.push_str(&format!(
+        "<li><strong>Fastest Time:</strong> <span class=\"best\">{}</span></li>\n",
+        multi.best.fastest_time
+    ));
     html.push_str("</ul>\n");
 
     // Summary table
     html.push_str("<h2>Scenarios</h2>\n<table>\n");
-    html.push_str("<tr><th>Scenario</th><th>Avg Tokens</th><th>Avg Cost</th><th>Avg Time</th></tr>\n");
+    html.push_str(
+        "<tr><th>Scenario</th><th>Avg Tokens</th><th>Avg Cost</th><th>Avg Time</th></tr>\n",
+    );
 
     for s in &multi.scenarios {
-        let token_class = if s.scenario == multi.best.lowest_tokens { " class=\"best\"" } else { "" };
-        let cost_class = if s.scenario == multi.best.lowest_cost { " class=\"best\"" } else { "" };
-        let time_class = if s.scenario == multi.best.fastest_time { " class=\"best\"" } else { "" };
+        let token_class = if s.scenario == multi.best.lowest_tokens {
+            " class=\"best\""
+        } else {
+            ""
+        };
+        let cost_class = if s.scenario == multi.best.lowest_cost {
+            " class=\"best\""
+        } else {
+            ""
+        };
+        let time_class = if s.scenario == multi.best.fastest_time {
+            " class=\"best\""
+        } else {
+            ""
+        };
 
         html.push_str(&format!(
             "<tr><td>{}</td><td{}>{}</td><td{}>{}</td><td{}>{:.1}s</td></tr>\n",
             s.scenario,
-            token_class, format_tokens(s.avg_tokens.total()),
-            cost_class, format_cost(s.avg_cost_usd),
-            time_class, s.avg_wall_time_seconds
+            token_class,
+            format_tokens(s.avg_tokens.total()),
+            cost_class,
+            format_cost(s.avg_cost_usd),
+            time_class,
+            s.avg_wall_time_seconds
         ));
     }
     html.push_str("</table>\n");
@@ -271,19 +305,17 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
                 let run_path = run_entry.path();
                 if run_path.extension().is_some_and(|ext| ext == "json") {
                     match tokio::fs::read_to_string(&run_path).await {
-                        Ok(content) => {
-                            match serde_json::from_str::<RunMetrics>(&content) {
-                                Ok(run_metrics) => metrics.push(run_metrics),
-                                Err(e) => {
-                                    eprintln!(
-                                        "{} Failed to parse {:?}: {}",
-                                        style("Warning:").yellow(),
-                                        run_path,
-                                        e
-                                    );
-                                }
+                        Ok(content) => match serde_json::from_str::<RunMetrics>(&content) {
+                            Ok(run_metrics) => metrics.push(run_metrics),
+                            Err(e) => {
+                                eprintln!(
+                                    "{} Failed to parse {:?}: {}",
+                                    style("Warning:").yellow(),
+                                    run_path,
+                                    e
+                                );
                             }
-                        }
+                        },
                         Err(e) => {
                             eprintln!(
                                 "{} Failed to read {:?}: {}",

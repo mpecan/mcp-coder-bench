@@ -1,12 +1,7 @@
 //! Container execution for benchmarks.
 
 use anyhow::{Context, Result};
-use bollard::container::{
-    Config, CreateContainerOptions, LogOutput, LogsOptions, RemoveContainerOptions,
-    StartContainerOptions, WaitContainerOptions,
-};
-use bollard::Docker;
-use futures::StreamExt;
+use bollard::container::Config;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +9,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use super::client::DockerClient;
 use super::image::ImageBuilder;
 use super::runtime::ContainerRuntime;
 use crate::config::{BenchmarkConfig, Scenario};
@@ -35,9 +31,10 @@ pub struct ContainerOutput {
 /// Executor for running benchmark containers
 #[derive(Clone)]
 pub struct ContainerExecutor {
-    docker: Arc<Docker>,
+    client: Arc<dyn DockerClient>,
     config: Arc<BenchmarkConfig>,
     image_tag: String,
+    #[allow(dead_code)]
     image_builder: Arc<ImageBuilder>,
     /// Active container names for cleanup on cancellation
     active_containers: Arc<RwLock<HashSet<String>>>,
@@ -46,26 +43,43 @@ pub struct ContainerExecutor {
 impl ContainerExecutor {
     /// Create a new container executor
     pub async fn new(runtime: ContainerRuntime, config: &BenchmarkConfig) -> Result<Self> {
-        let docker = runtime.connect().await?;
-        let image_builder = ImageBuilder::new(docker.clone());
+        let client = runtime.connect().await?;
+        let image_builder = ImageBuilder::new_dummy();
         let image_tag = "mcp-coder-bench:latest".to_string();
 
         // Build image if not exists
-        if !image_builder.image_exists(&image_tag).await {
+        if !client.image_exists(&image_tag).await? {
             println!("Building benchmark container image...");
             // Use first scenario for base image (MCP config passed at runtime)
             let base_scenario = &config.scenarios[0];
-            image_builder.build_image(base_scenario, &image_tag).await?;
+            let context = image_builder.create_build_context(base_scenario)?;
+            client.build_image(&image_tag, context).await?;
             println!("Image built successfully.");
         }
 
         Ok(Self {
-            docker: Arc::new(docker),
+            client,
             config: Arc::new(config.clone()),
             image_tag,
             image_builder: Arc::new(image_builder),
             active_containers: Arc::new(RwLock::new(HashSet::new())),
         })
+    }
+
+    /// Create a new container executor with a custom DockerClient (for testing)
+    #[cfg(test)]
+    pub fn with_client(
+        client: Arc<dyn DockerClient>,
+        config: &BenchmarkConfig,
+        image_tag: String,
+    ) -> Self {
+        Self {
+            client,
+            config: Arc::new(config.clone()),
+            image_tag,
+            image_builder: Arc::new(ImageBuilder::new_dummy()),
+            active_containers: Arc::new(RwLock::new(HashSet::new())),
+        }
     }
 
     /// Run a benchmark container for a scenario
@@ -100,16 +114,12 @@ impl ContainerExecutor {
         };
 
         // Create container config
-        let container_config = self.create_container_config(scenario, &cmd, mcp_config_path.as_ref())?;
+        let container_config =
+            self.create_container_config(scenario, &cmd, mcp_config_path.as_ref())?;
 
         // Create container
-        let create_options = CreateContainerOptions {
-            name: &container_name,
-            platform: None,
-        };
-
-        self.docker
-            .create_container(Some(create_options), container_config)
+        self.client
+            .create_container(&container_name, container_config)
             .await
             .context("Failed to create container")?;
 
@@ -117,28 +127,28 @@ impl ContainerExecutor {
         self.register_container(&container_name).await;
 
         // Start container
-        self.docker
-            .start_container(&container_name, None::<StartContainerOptions<String>>)
+        self.client
+            .start_container(&container_name)
             .await
             .context("Failed to start container")?;
 
         // Wait for container with timeout, racing against cancellation
         let timeout = Duration::from_secs(self.config.task.timeout_seconds);
-        let wait_future = self.wait_for_container(&container_name);
+        let wait_future = self.client.wait_container(&container_name);
         let timeout_future = tokio::time::timeout(timeout, wait_future);
 
         let result = tokio::select! {
             res = timeout_future => res,
             _ = cancel_token.cancelled() => {
                 // Cancelled - cleanup and return error
-                let _ = self.docker.kill_container::<&str>(&container_name, None).await;
+                let _ = self.client.kill_container(&container_name).await;
                 self.cleanup_container(&container_name).await;
                 anyhow::bail!("Execution cancelled by user");
             }
         };
 
         // Collect logs
-        let logs = self.collect_logs(&container_name).await?;
+        let logs = self.client.logs(&container_name).await?;
 
         // Get exit code
         let exit_code = match result {
@@ -149,7 +159,7 @@ impl ContainerExecutor {
             }
             Err(_) => {
                 // Timeout - kill container
-                let _ = self.docker.kill_container::<&str>(&container_name, None).await;
+                let _ = self.client.kill_container(&container_name).await;
                 self.cleanup_container(&container_name).await;
                 anyhow::bail!("Container execution timed out after {:?}", timeout);
             }
@@ -189,12 +199,8 @@ impl ContainerExecutor {
         let containers = self.active_containers.read().await;
         for container_name in containers.iter() {
             eprintln!("Cleaning up container: {}", container_name);
-            let _ = self.docker.kill_container::<&str>(container_name, None).await;
-            let options = RemoveContainerOptions {
-                force: true,
-                ..Default::default()
-            };
-            let _ = self.docker.remove_container(container_name, Some(options)).await;
+            let _ = self.client.kill_container(container_name).await;
+            let _ = self.client.remove_container(container_name, true).await;
         }
     }
 
@@ -234,8 +240,8 @@ impl ContainerExecutor {
         mcp_config_path: Option<&PathBuf>,
     ) -> Result<Config<String>> {
         // Resolve workspace path
-        let workspace_path = std::fs::canonicalize(&self.config.task.workspace)
-            .with_context(|| {
+        let workspace_path =
+            std::fs::canonicalize(&self.config.task.workspace).with_context(|| {
                 format!(
                     "Failed to resolve workspace path: {:?}",
                     self.config.task.workspace
@@ -281,65 +287,11 @@ impl ContainerExecutor {
         })
     }
 
-    /// Wait for container to complete
-    async fn wait_for_container(&self, container_name: &str) -> Result<i64> {
-        let options = WaitContainerOptions {
-            condition: "not-running",
-        };
-
-        let mut stream = self.docker.wait_container(container_name, Some(options));
-
-        // Get the first (and only) result from the wait stream
-        if let Some(result) = stream.next().await {
-            match result {
-                Ok(response) => Ok(response.status_code),
-                Err(e) => Err(anyhow::anyhow!("Wait failed: {}", e)),
-            }
-        } else {
-            Ok(0)
-        }
-    }
-
-    /// Collect container logs
-    async fn collect_logs(&self, container_name: &str) -> Result<String> {
-        let options = LogsOptions::<String> {
-            stdout: true,
-            stderr: true,
-            follow: false,
-            ..Default::default()
-        };
-
-        let mut logs = String::new();
-        let mut stream = self.docker.logs(container_name, Some(options));
-
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(LogOutput::StdOut { message }) => {
-                    logs.push_str(&String::from_utf8_lossy(&message));
-                }
-                Ok(LogOutput::StdErr { message }) => {
-                    logs.push_str(&String::from_utf8_lossy(&message));
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    return Err(anyhow::anyhow!("Log collection failed: {}", e));
-                }
-            }
-        }
-
-        Ok(logs)
-    }
-
     /// Clean up container
     async fn cleanup_container(&self, container_name: &str) {
         // Unregister from active containers
         self.unregister_container(container_name).await;
 
-        let options = RemoveContainerOptions {
-            force: true,
-            ..Default::default()
-        };
-
-        let _ = self.docker.remove_container(container_name, Some(options)).await;
+        let _ = self.client.remove_container(container_name, true).await;
     }
 }

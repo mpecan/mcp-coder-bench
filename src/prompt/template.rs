@@ -84,9 +84,8 @@ mod tests {
 
     #[test]
     fn test_render_missing_variable() {
-        let template = PromptTemplate::from_string(
-            "Hello {{name}}, your value is {{unknown}}".to_string(),
-        );
+        let template =
+            PromptTemplate::from_string("Hello {{name}}, your value is {{unknown}}".to_string());
 
         let mut vars = HashMap::new();
         vars.insert("name".to_string(), "world".to_string());
@@ -107,7 +106,10 @@ mod tests {
     #[test]
     fn test_build_variables() {
         let vars = PromptTemplate::build_variables("test-scenario", 5, Path::new("/workspace"));
-        assert_eq!(vars.get("scenario_name"), Some(&"test-scenario".to_string()));
+        assert_eq!(
+            vars.get("scenario_name"),
+            Some(&"test-scenario".to_string())
+        );
         assert_eq!(vars.get("run_number"), Some(&"5".to_string()));
         assert_eq!(vars.get("workspace"), Some(&"/workspace".to_string()));
     }

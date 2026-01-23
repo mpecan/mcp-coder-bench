@@ -111,7 +111,6 @@ pub struct ScenarioSummary {
     pub tool_usage: Vec<ToolCall>,
 
     // --- Phase 3 additions (optional for backward compatibility) ---
-
     /// Confidence interval for total tokens
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci_tokens: Option<ConfidenceIntervalData>,

@@ -13,7 +13,11 @@ pub struct MetricsCollector;
 
 impl MetricsCollector {
     /// Parse Claude Code JSON output into metrics
-    pub fn parse_output(raw_output: &str, scenario: &Scenario, run_number: u32) -> Result<RunMetrics> {
+    pub fn parse_output(
+        raw_output: &str,
+        scenario: &Scenario,
+        run_number: u32,
+    ) -> Result<RunMetrics> {
         // Try to parse as JSON
         if let Ok(output) = Self::parse_json_output(raw_output) {
             return Ok(Self::from_claude_output(output, scenario, run_number));
@@ -45,7 +49,11 @@ impl MetricsCollector {
     }
 
     /// Convert Claude output to RunMetrics
-    fn from_claude_output(output: ClaudeCodeOutput, scenario: &Scenario, run_number: u32) -> RunMetrics {
+    fn from_claude_output(
+        output: ClaudeCodeOutput,
+        scenario: &Scenario,
+        run_number: u32,
+    ) -> RunMetrics {
         // Parse tool calls first while output is still borrowed
         let tool_calls = Self::parse_tool_calls(&output);
 
@@ -88,10 +96,7 @@ impl MetricsCollector {
     /// Parse tool calls from Claude Code output
     fn parse_tool_calls(output: &ClaudeCodeOutput) -> Vec<ToolCall> {
         // Try to get tool calls from either field
-        let raw_calls = output
-            .tool_calls
-            .as_ref()
-            .or(output.tools_used.as_ref());
+        let raw_calls = output.tool_calls.as_ref().or(output.tools_used.as_ref());
 
         let Some(calls) = raw_calls else {
             return Vec::new();
@@ -116,7 +121,11 @@ impl MetricsCollector {
     }
 
     /// Parse text output using regex patterns
-    fn parse_text_output(raw_output: &str, scenario: &Scenario, run_number: u32) -> Result<RunMetrics> {
+    fn parse_text_output(
+        raw_output: &str,
+        scenario: &Scenario,
+        run_number: u32,
+    ) -> Result<RunMetrics> {
         let mut tokens = TokenMetrics::default();
         let mut cost_usd = 0.0;
         let mut wall_time_seconds = 0.0;
@@ -134,12 +143,14 @@ impl MetricsCollector {
             tokens.output_tokens = cap[1].parse().unwrap_or(0);
         }
 
-        let cache_create_re = Regex::new(r"(?i)cache[_\s]?creation[_\s]?(?:input[_\s]?)?tokens[:\s]+(\d+)")?;
+        let cache_create_re =
+            Regex::new(r"(?i)cache[_\s]?creation[_\s]?(?:input[_\s]?)?tokens[:\s]+(\d+)")?;
         if let Some(cap) = cache_create_re.captures(raw_output) {
             tokens.cache_creation_tokens = cap[1].parse().unwrap_or(0);
         }
 
-        let cache_read_re = Regex::new(r"(?i)cache[_\s]?read[_\s]?(?:input[_\s]?)?tokens[:\s]+(\d+)")?;
+        let cache_read_re =
+            Regex::new(r"(?i)cache[_\s]?read[_\s]?(?:input[_\s]?)?tokens[:\s]+(\d+)")?;
         if let Some(cap) = cache_read_re.captures(raw_output) {
             tokens.cache_read_tokens = cap[1].parse().unwrap_or(0);
         }
@@ -156,7 +167,8 @@ impl MetricsCollector {
 
         // Parse duration
         // Pattern: "Duration: 123.4s" or "123.4 seconds"
-        let duration_re = Regex::new(r"(?i)(?:duration|time)[:\s]+(\d+\.?\d*)\s*s|(\d+\.?\d*)\s*seconds")?;
+        let duration_re =
+            Regex::new(r"(?i)(?:duration|time)[:\s]+(\d+\.?\d*)\s*s|(\d+\.?\d*)\s*seconds")?;
         if let Some(cap) = duration_re.captures(raw_output) {
             let value = cap.get(1).or_else(|| cap.get(2));
             if let Some(m) = value {
@@ -190,7 +202,11 @@ impl MetricsCollector {
             wall_time_seconds,
             tool_calls,
             success,
-            error: if success { None } else { Some("Errors detected in output".to_string()) },
+            error: if success {
+                None
+            } else {
+                Some("Errors detected in output".to_string())
+            },
         })
     }
 
@@ -217,7 +233,8 @@ impl MetricsCollector {
         let mut tool_counts: HashMap<String, u32> = HashMap::new();
 
         // Pattern 1: "Tool: ToolName" or "tool: tool_name"
-        let tool_pattern = Regex::new(r"(?i)(?:tool|using|called|invoking)[:\s]+([A-Za-z_][A-Za-z0-9_]*)").ok();
+        let tool_pattern =
+            Regex::new(r"(?i)(?:tool|using|called|invoking)[:\s]+([A-Za-z_][A-Za-z0-9_]*)").ok();
         if let Some(re) = tool_pattern {
             for cap in re.captures_iter(raw_output) {
                 if let Some(name) = cap.get(1) {
@@ -227,7 +244,10 @@ impl MetricsCollector {
         }
 
         // Pattern 2: "Read(file)" or "Edit(file)" style tool calls
-        let fn_pattern = Regex::new(r"\b(Read|Write|Edit|Bash|Glob|Grep|Task|WebFetch|WebSearch|LSP|NotebookEdit)\s*\(").ok();
+        let fn_pattern = Regex::new(
+            r"\b(Read|Write|Edit|Bash|Glob|Grep|Task|WebFetch|WebSearch|LSP|NotebookEdit)\s*\(",
+        )
+        .ok();
         if let Some(re) = fn_pattern {
             for cap in re.captures_iter(raw_output) {
                 if let Some(name) = cap.get(1) {
