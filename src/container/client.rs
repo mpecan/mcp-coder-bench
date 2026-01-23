@@ -2,13 +2,15 @@
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use bollard::Docker;
+use bollard::auth::DockerCredentials;
 use bollard::container::{
     Config, CreateContainerOptions, LogOutput, LogsOptions, RemoveContainerOptions,
     StartContainerOptions, WaitContainerOptions,
 };
 use bollard::image::BuildImageOptions;
+use bollard::Docker;
 use futures::StreamExt;
+use std::collections::HashMap;
 
 /// Abstraction over Docker API operations for testability
 #[cfg_attr(test, mockall::automock)]
@@ -183,7 +185,11 @@ impl DockerClient for BollardClient {
             ..Default::default()
         };
 
-        let mut stream = self.docker.build_image(options, None, Some(context.into()));
+        // Pass empty credentials map instead of None to avoid Podman header parsing issues
+        let credentials: HashMap<String, DockerCredentials> = HashMap::new();
+        let mut stream = self
+            .docker
+            .build_image(options, Some(credentials), Some(context.into()));
 
         while let Some(result) = stream.next().await {
             match result {
