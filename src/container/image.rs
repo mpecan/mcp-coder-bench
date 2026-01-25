@@ -582,3 +582,341 @@ pub fn generate_mcp_config(scenario: &Scenario) -> Result<String> {
         serde_json::to_string_pretty(&scenario.mcp_config).context("Failed to serialize MCP config")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ArtifactConfig, McpConfig, McpServerConfig, Scenario};
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    fn make_scenario(name: &str) -> Scenario {
+        Scenario {
+            name: name.to_string(),
+            description: String::new(),
+            mcp_config: McpConfig::default(),
+            env: HashMap::new(),
+        }
+    }
+
+    fn make_scenario_with_mcp(name: &str) -> Scenario {
+        let mut mcp_servers = HashMap::new();
+        mcp_servers.insert(
+            "boarder".to_string(),
+            McpServerConfig {
+                command: "/usr/local/bin/boarder".to_string(),
+                args: vec!["--stdio".to_string()],
+                env: HashMap::new(),
+            },
+        );
+
+        Scenario {
+            name: name.to_string(),
+            description: "With MCP server".to_string(),
+            mcp_config: McpConfig { mcp_servers },
+            env: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_generate_mcp_config_empty() {
+        let scenario = make_scenario("baseline");
+        let result = generate_mcp_config(&scenario).unwrap();
+
+        assert_eq!(result, "{}");
+    }
+
+    #[test]
+    fn test_generate_mcp_config_with_servers() {
+        let scenario = make_scenario_with_mcp("with-mcp");
+        let result = generate_mcp_config(&scenario).unwrap();
+
+        // Verify it's valid JSON
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(parsed.is_object());
+
+        // Check the server is present
+        assert!(result.contains("boarder"));
+        assert!(result.contains("/usr/local/bin/boarder"));
+        assert!(result.contains("--stdio"));
+    }
+
+    #[test]
+    fn test_generate_runtime_dockerfile() {
+        let dockerfile = ImageBuilder::generate_runtime_dockerfile(&[]);
+
+        // Check essential components
+        assert!(dockerfile.contains("FROM node:lts-slim"));
+        assert!(dockerfile.contains("npm install -g @anthropic-ai/claude-code"));
+        assert!(dockerfile.contains("useradd -m -s /bin/bash claude"));
+        assert!(dockerfile.contains("WORKDIR /workspace"));
+        assert!(dockerfile.contains("USER claude"));
+        assert!(dockerfile.contains("ENTRYPOINT"));
+    }
+
+    #[test]
+    fn test_generate_runtime_dockerfile_with_copies() {
+        let artifacts = vec![
+            ArtifactConfig {
+                from: "/app/target/release/server".to_string(),
+                to: "/usr/local/bin/server".to_string(),
+            },
+            ArtifactConfig {
+                from: "/app/config.json".to_string(),
+                to: "/etc/server/config.json".to_string(),
+            },
+        ];
+
+        let dockerfile =
+            ImageBuilder::generate_runtime_dockerfile_with_copies("builder", &artifacts);
+
+        // Should have COPY instructions for each artifact
+        assert!(
+            dockerfile
+                .contains("COPY --from=builder /app/target/release/server /usr/local/bin/server")
+        );
+        assert!(
+            dockerfile.contains("COPY --from=builder /app/config.json /etc/server/config.json")
+        );
+    }
+
+    #[test]
+    fn test_extract_last_stage_name_found() {
+        let dockerfile = r#"
+FROM rust:1.70 AS builder
+RUN cargo build
+
+FROM debian:slim AS runtime
+COPY --from=builder /app/target/release/myapp /usr/local/bin/
+
+FROM node:lts AS final
+RUN npm install
+"#;
+
+        let result = ImageBuilder::extract_last_stage_name(dockerfile);
+        assert_eq!(result, Some("final".to_string()));
+    }
+
+    #[test]
+    fn test_extract_last_stage_name_single_stage() {
+        let dockerfile = r#"
+FROM rust:1.70 AS builder
+RUN cargo build
+"#;
+
+        let result = ImageBuilder::extract_last_stage_name(dockerfile);
+        assert_eq!(result, Some("builder".to_string()));
+    }
+
+    #[test]
+    fn test_extract_last_stage_name_not_found() {
+        let dockerfile = r#"
+FROM rust:1.70
+RUN cargo build
+"#;
+
+        let result = ImageBuilder::extract_last_stage_name(dockerfile);
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_add_stage_name_to_dockerfile() {
+        let dockerfile = r#"FROM rust:1.70
+RUN cargo build
+COPY . /app
+"#;
+
+        let result = ImageBuilder::add_stage_name_to_dockerfile(dockerfile, "my-builder");
+
+        assert!(result.contains("FROM rust:1.70 AS my-builder"));
+        assert!(result.contains("RUN cargo build"));
+        assert!(result.contains("COPY . /app"));
+    }
+
+    #[test]
+    fn test_add_stage_name_preserves_existing_from() {
+        let dockerfile = r#"# Comment
+FROM rust:1.70
+RUN cargo build
+"#;
+
+        let result = ImageBuilder::add_stage_name_to_dockerfile(dockerfile, "builder");
+
+        // Should only modify the first FROM
+        let from_count = result.matches("AS builder").count();
+        assert_eq!(from_count, 1);
+    }
+
+    #[test]
+    fn test_generate_combined_dockerfile_single_stage() {
+        let user_dockerfile = r#"FROM rust:1.70
+WORKDIR /app
+COPY . .
+RUN cargo build --release
+"#;
+
+        let artifacts = vec![ArtifactConfig {
+            from: "/app/target/release/myapp".to_string(),
+            to: "/usr/local/bin/myapp".to_string(),
+        }];
+
+        let result =
+            ImageBuilder::generate_combined_dockerfile_static(user_dockerfile, None, &artifacts)
+                .unwrap();
+
+        // Should add stage name to user's Dockerfile
+        assert!(result.contains("FROM rust:1.70 AS mcp-builder"));
+        // Should have runtime stage
+        assert!(result.contains("FROM node:lts-slim AS runtime"));
+        // Should copy artifacts from the builder
+        assert!(
+            result
+                .contains("COPY --from=mcp-builder /app/target/release/myapp /usr/local/bin/myapp")
+        );
+    }
+
+    #[test]
+    fn test_generate_combined_dockerfile_multi_stage() {
+        let user_dockerfile = r#"FROM rust:1.70 AS builder
+WORKDIR /app
+COPY . .
+RUN cargo build --release
+
+FROM debian:slim AS final
+COPY --from=builder /app/target/release/myapp /usr/local/bin/
+"#;
+
+        let artifacts = vec![ArtifactConfig {
+            from: "/usr/local/bin/myapp".to_string(),
+            to: "/usr/local/bin/myapp".to_string(),
+        }];
+
+        let result =
+            ImageBuilder::generate_combined_dockerfile_static(user_dockerfile, None, &artifacts)
+                .unwrap();
+
+        // Should use the last stage name from user's Dockerfile
+        assert!(result.contains("COPY --from=final /usr/local/bin/myapp"));
+    }
+
+    #[test]
+    fn test_generate_combined_dockerfile_explicit_stage() {
+        let user_dockerfile = r#"FROM rust:1.70 AS builder
+RUN cargo build
+
+FROM debian:slim AS runtime
+COPY --from=builder /app /app
+"#;
+
+        let artifacts = vec![ArtifactConfig {
+            from: "/app".to_string(),
+            to: "/workspace/app".to_string(),
+        }];
+
+        // Explicitly specify which stage to use
+        let result = ImageBuilder::generate_combined_dockerfile_static(
+            user_dockerfile,
+            Some("builder"),
+            &artifacts,
+        )
+        .unwrap();
+
+        // Should use the explicitly specified stage
+        assert!(result.contains("COPY --from=builder /app /workspace/app"));
+    }
+
+    #[test]
+    fn test_create_tar_archive_with_dockerfile() {
+        let builder = ImageBuilder::new_dummy();
+        let dockerfile = "FROM node:lts\nRUN npm install";
+
+        let tar_bytes = builder
+            .create_tar_archive_with_dockerfile(dockerfile)
+            .unwrap();
+
+        // Should produce non-empty tar
+        assert!(!tar_bytes.is_empty());
+
+        // Verify the tar contains the Dockerfile
+        let mut archive = tar::Archive::new(tar_bytes.as_slice());
+        let entries: Vec<_> = archive.entries().unwrap().collect();
+        assert_eq!(entries.len(), 1);
+
+        let entry = entries.into_iter().next().unwrap().unwrap();
+        assert_eq!(entry.path().unwrap().to_string_lossy(), "Dockerfile");
+    }
+
+    #[test]
+    fn test_excluded_dirs_constant() {
+        // Verify common build artifact directories are excluded
+        assert!(ImageBuilder::EXCLUDED_DIRS.contains(&"target"));
+        assert!(ImageBuilder::EXCLUDED_DIRS.contains(&"node_modules"));
+        assert!(ImageBuilder::EXCLUDED_DIRS.contains(&"__pycache__"));
+    }
+
+    #[test]
+    fn test_add_directory_to_tar_excludes_hidden() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create regular file
+        std::fs::write(temp_dir.path().join("regular.txt"), "content").unwrap();
+
+        // Create hidden directory
+        std::fs::create_dir(temp_dir.path().join(".hidden")).unwrap();
+        std::fs::write(temp_dir.path().join(".hidden/secret.txt"), "secret").unwrap();
+
+        // Build tar
+        let mut builder = tar::Builder::new(Vec::new());
+        ImageBuilder::add_directory_to_tar(&mut builder, temp_dir.path(), Path::new("")).unwrap();
+        let tar_bytes = builder.into_inner().unwrap();
+
+        // Verify hidden dir is excluded
+        let mut archive = tar::Archive::new(tar_bytes.as_slice());
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert!(paths.iter().any(|p| p.contains("regular.txt")));
+        assert!(!paths.iter().any(|p| p.contains(".hidden")));
+        assert!(!paths.iter().any(|p| p.contains("secret.txt")));
+    }
+
+    #[test]
+    fn test_add_directory_to_tar_skips_excluded_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create regular file
+        std::fs::write(temp_dir.path().join("src.rs"), "fn main() {}").unwrap();
+
+        // Create excluded directory
+        std::fs::create_dir(temp_dir.path().join("target")).unwrap();
+        std::fs::write(temp_dir.path().join("target/binary"), "binary").unwrap();
+
+        // Build tar
+        let mut builder = tar::Builder::new(Vec::new());
+        ImageBuilder::add_directory_to_tar(&mut builder, temp_dir.path(), Path::new("")).unwrap();
+        let tar_bytes = builder.into_inner().unwrap();
+
+        // Verify excluded dir is not included
+        let mut archive = tar::Archive::new(tar_bytes.as_slice());
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert!(paths.iter().any(|p| p.contains("src.rs")));
+        assert!(!paths.iter().any(|p| p.contains("target")));
+    }
+
+    #[test]
+    fn test_image_builder_new_dummy() {
+        let builder = ImageBuilder::new_dummy();
+        // Dummy builder should have no Docker connection
+        assert!(builder.docker.is_none());
+    }
+}

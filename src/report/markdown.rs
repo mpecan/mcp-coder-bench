@@ -531,3 +531,261 @@ fn format_significance_section(comparison: &Comparison) -> String {
     output.push('\n');
     output
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{ComparisonDelta, SignificanceData, TokenMetrics, ToolCall};
+
+    fn make_summary(scenario: &str, input: u64, output: u64, cost: f64) -> ScenarioSummary {
+        ScenarioSummary {
+            scenario: scenario.to_string(),
+            run_count: 5,
+            avg_tokens: TokenMetrics {
+                input_tokens: input,
+                output_tokens: output,
+                cache_creation_tokens: 100,
+                cache_read_tokens: 50,
+            },
+            avg_cost_usd: cost,
+            avg_wall_time_seconds: 45.0,
+            stddev_total_tokens: 150.0,
+            stddev_cost_usd: 0.02,
+            success_rate: 0.8,
+            tool_usage: Vec::new(),
+            mcp_tool_usage: Vec::new(),
+            mcp_used_count: 0,
+            ci_tokens: None,
+            ci_cost: None,
+            outlier_runs: Vec::new(),
+            token_distribution: None,
+        }
+    }
+
+    #[test]
+    fn test_format_summaries_basic() {
+        let summaries = vec![
+            make_summary("baseline", 8000, 2000, 0.50),
+            make_summary("with-mcp", 6000, 2000, 0.40),
+        ];
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Check basic structure
+        assert!(result.contains("# Benchmark Results"));
+        assert!(result.contains("## Executive Summary"));
+        assert!(result.contains("## Summary"));
+        assert!(result.contains("## Detailed Token Breakdown"));
+
+        // Check scenario names appear
+        assert!(result.contains("baseline"));
+        assert!(result.contains("with-mcp"));
+
+        // Check table headers
+        assert!(result.contains("| Scenario | Runs | Avg Tokens |"));
+        assert!(result.contains("| Scenario | Input | Output |"));
+    }
+
+    #[test]
+    fn test_format_summaries_with_stats() {
+        let mut summary = make_summary("test", 8000, 2000, 0.50);
+        summary.ci_tokens = Some(crate::metrics::ConfidenceIntervalData {
+            lower: 9500.0,
+            upper: 10500.0,
+            confidence_level: 0.95,
+        });
+        summary.ci_cost = Some(crate::metrics::ConfidenceIntervalData {
+            lower: 0.45,
+            upper: 0.55,
+            confidence_level: 0.95,
+        });
+        summary.outlier_runs = vec![2];
+
+        let options = MarkdownOptions {
+            include_stats: true,
+            include_charts: false,
+            include_raw: false,
+        };
+
+        let result = format_summaries_with_options(&[summary], &options).unwrap();
+
+        // Should include statistical analysis section
+        assert!(result.contains("## Statistical Analysis"));
+        assert!(result.contains("Token 95% CI"));
+        assert!(result.contains("Cost 95% CI"));
+        assert!(result.contains("Outlier Runs"));
+    }
+
+    #[test]
+    fn test_format_executive_summary() {
+        let summaries = vec![
+            make_summary("expensive", 12000, 3000, 0.70),
+            make_summary("efficient", 6000, 2000, 0.30),
+            make_summary("medium", 9000, 2500, 0.50),
+        ];
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Should identify best performers
+        assert!(result.contains("**Lowest Token Usage:** efficient"));
+        assert!(result.contains("**Lowest Cost:** efficient"));
+        assert!(result.contains("**Scenarios Tested:** 3"));
+        assert!(result.contains("**Total Runs:** 15")); // 5 runs each
+    }
+
+    #[test]
+    fn test_format_tool_usage_section() {
+        let mut summary = make_summary("with-mcp", 8000, 2000, 0.50);
+        summary.tool_usage = vec![
+            ToolCall {
+                name: "Read".to_string(),
+                count: 10,
+            },
+            ToolCall {
+                name: "Edit".to_string(),
+                count: 5,
+            },
+        ];
+        summary.mcp_tool_usage = vec![ToolCall {
+            name: "mcp__boarder__cut".to_string(),
+            count: 3,
+        }];
+        summary.mcp_used_count = 3;
+
+        let result = format_summaries(&[summary]).unwrap();
+
+        // Should include tool usage section
+        assert!(result.contains("## Tool Usage"));
+        assert!(result.contains("### with-mcp"));
+        assert!(result.contains("**MCP Tools Used:** 3/5 runs"));
+        assert!(result.contains("#### MCP Tool Calls"));
+        assert!(result.contains("| mcp__boarder__cut | 3 |"));
+        assert!(result.contains("#### All Tool Calls"));
+        assert!(result.contains("| Read | 10 |"));
+        assert!(result.contains("| Edit | 5 |"));
+    }
+
+    #[test]
+    fn test_format_comparison_markdown() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 2000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 2000, 0.40)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -22.2,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let result = format_comparison(&comparison).unwrap();
+
+        // Check structure
+        assert!(result.contains("# Benchmark Comparison"));
+        assert!(result.contains("## Executive Summary"));
+        assert!(result.contains("## Comparison Results"));
+        assert!(result.contains("## Interpretation"));
+
+        // Check delta table
+        assert!(result.contains("| Baseline | Comparison | Token Δ |"));
+        assert!(result.contains("| baseline | with-mcp |"));
+        assert!(result.contains("-2000"));
+
+        // Check interpretation
+        assert!(result.contains("**20.0% fewer tokens**"));
+        assert!(result.contains("**20.0% lower cost**"));
+    }
+
+    #[test]
+    fn test_format_comparison_with_significance() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 2000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 2000, 0.40)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -22.2,
+                token_significance: Some(SignificanceData {
+                    p_value: 0.01,
+                    is_significant: true,
+                    effect_size: 1.5,
+                    effect_label: "large".to_string(),
+                }),
+                cost_significance: None,
+            }],
+        };
+
+        let result = format_comparison(&comparison).unwrap();
+
+        // Should include significance section
+        assert!(result.contains("## Statistical Significance"));
+        assert!(result.contains("0.0100")); // p-value
+        assert!(result.contains("**Yes**")); // significant
+        assert!(result.contains("large")); // effect label
+
+        // Interpretation should mention significance
+        assert!(result.contains("statistically significant"));
+    }
+
+    #[test]
+    fn test_format_empty_summaries() {
+        let summaries: Vec<ScenarioSummary> = Vec::new();
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Should still have basic structure
+        assert!(result.contains("# Benchmark Results"));
+        // Executive summary should be empty for no data
+        assert!(!result.contains("**Lowest Token Usage:**"));
+    }
+
+    #[test]
+    fn test_format_summaries_with_charts() {
+        let summaries = vec![
+            make_summary("baseline", 10000, 2000, 0.50),
+            make_summary("with-mcp", 8000, 2000, 0.40),
+        ];
+
+        let options = MarkdownOptions {
+            include_stats: false,
+            include_charts: true,
+            include_raw: false,
+        };
+
+        let result = format_summaries_with_options(&summaries, &options).unwrap();
+
+        // Should include chart sections
+        assert!(result.contains("## Token Usage Comparison"));
+        assert!(result.contains("## Cost Comparison"));
+        assert!(result.contains("```")); // Code blocks for charts
+    }
+
+    #[test]
+    fn test_format_summaries_with_raw_data() {
+        let summaries = vec![make_summary("test", 10000, 2000, 0.50)];
+
+        let options = MarkdownOptions {
+            include_stats: false,
+            include_charts: false,
+            include_raw: true,
+        };
+
+        let result = format_summaries_with_options(&summaries, &options).unwrap();
+
+        // Should include raw data appendix
+        assert!(result.contains("## Appendix: Raw Data"));
+        assert!(result.contains("<details>"));
+        assert!(result.contains("```json"));
+    }
+}

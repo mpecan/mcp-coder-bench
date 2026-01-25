@@ -155,3 +155,136 @@ output:
 "#
     .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_basic_config() {
+        let config = generate_basic_config();
+
+        // Should contain essential sections
+        assert!(config.contains("name:"));
+        assert!(config.contains("scenarios:"));
+        assert!(config.contains("task:"));
+        assert!(config.contains("execution:"));
+        assert!(config.contains("output:"));
+
+        // Should have baseline and with-mcp scenarios
+        assert!(config.contains("- name: \"baseline\""));
+        assert!(config.contains("- name: \"with-mcp\""));
+
+        // Should have prompt_file and workspace
+        assert!(config.contains("prompt_file:"));
+        assert!(config.contains("workspace:"));
+    }
+
+    #[test]
+    fn test_generate_boarder_config() {
+        let config = generate_boarder_config();
+
+        // Should have boarder-specific content
+        assert!(config.contains("Boarder MCP"));
+        assert!(config.contains("with-boarder"));
+        assert!(config.contains("/usr/local/bin/boarder"));
+
+        // Should have container builder section
+        assert!(config.contains("container:"));
+        assert!(config.contains("builder:"));
+        assert!(config.contains("artifacts:"));
+    }
+
+    #[test]
+    fn test_basic_config_is_valid_yaml() {
+        let config = generate_basic_config();
+
+        // Should parse as valid YAML
+        let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(&config);
+        assert!(parsed.is_ok(), "Basic config should be valid YAML");
+
+        let value = parsed.unwrap();
+        assert!(value.get("name").is_some());
+        assert!(value.get("scenarios").is_some());
+        assert!(value.get("task").is_some());
+    }
+
+    #[test]
+    fn test_boarder_config_has_mcp_servers() {
+        let config = generate_boarder_config();
+
+        // Should parse as valid YAML
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+
+        // Find with-boarder scenario and check it has mcpServers
+        let scenarios = parsed.get("scenarios").unwrap().as_sequence().unwrap();
+        let with_boarder = scenarios
+            .iter()
+            .find(|s| {
+                s.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n == "with-boarder")
+                    .unwrap_or(false)
+            })
+            .expect("Should have with-boarder scenario");
+
+        let mcp_config = with_boarder.get("mcp_config").unwrap();
+        let mcp_servers = mcp_config.get("mcpServers").unwrap();
+        assert!(mcp_servers.get("boarder").is_some());
+    }
+
+    #[test]
+    fn test_execute_to_stdout() {
+        // Test that execute works with no output file (prints to stdout)
+        let args = super::super::InitArgs {
+            output: None,
+            with_boarder: false,
+        };
+
+        // This should not error
+        let result = execute(args);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_execute_to_file() {
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let output_path = temp_dir.path().join("config.yaml");
+
+        let args = super::super::InitArgs {
+            output: Some(output_path.clone()),
+            with_boarder: false,
+        };
+
+        let result = execute(args);
+        assert!(result.is_ok());
+
+        // File should exist and contain config
+        assert!(output_path.exists());
+        let content = std::fs::read_to_string(&output_path).unwrap();
+        assert!(content.contains("name:"));
+        assert!(content.contains("scenarios:"));
+    }
+
+    #[test]
+    fn test_execute_with_boarder_flag() {
+        use tempfile::TempDir;
+
+        let temp_dir = TempDir::new().unwrap();
+        let output_path = temp_dir.path().join("boarder-config.yaml");
+
+        let args = super::super::InitArgs {
+            output: Some(output_path.clone()),
+            with_boarder: true,
+        };
+
+        let result = execute(args);
+        assert!(result.is_ok());
+
+        let content = std::fs::read_to_string(&output_path).unwrap();
+        assert!(content.contains("Boarder MCP"));
+        assert!(content.contains("with-boarder"));
+    }
+}

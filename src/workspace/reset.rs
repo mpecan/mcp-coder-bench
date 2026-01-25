@@ -47,6 +47,7 @@ impl IsolatedWorkspace {
 }
 
 /// Manages workspace state for benchmark runs
+#[derive(Debug)]
 pub struct WorkspaceManager {
     workspace_path: PathBuf,
     strategy: ResetStrategy,
@@ -378,6 +379,7 @@ impl Drop for WorkspaceManager {
 mod tests {
     use super::*;
     use std::str::FromStr;
+    use tempfile::TempDir;
 
     #[test]
     fn test_reset_strategy_from_str() {
@@ -403,5 +405,271 @@ mod tests {
             ResetStrategy::from_str("invalid").unwrap(),
             ResetStrategy::Git
         ); // Default
+    }
+
+    #[test]
+    fn test_reset_strategy_default() {
+        let strategy: ResetStrategy = Default::default();
+        assert_eq!(strategy, ResetStrategy::Git);
+    }
+
+    #[test]
+    fn test_reset_strategy_equality() {
+        assert_eq!(ResetStrategy::Git, ResetStrategy::Git);
+        assert_eq!(ResetStrategy::Copy, ResetStrategy::Copy);
+        assert_eq!(ResetStrategy::None, ResetStrategy::None);
+        assert_ne!(ResetStrategy::Git, ResetStrategy::Copy);
+        assert_ne!(ResetStrategy::Git, ResetStrategy::None);
+    }
+
+    #[tokio::test]
+    async fn test_workspace_manager_new_none_strategy() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::None)
+            .await
+            .unwrap();
+
+        assert_eq!(manager.workspace_path(), temp_dir.path());
+        assert!(manager.backup_path.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_workspace_manager_nonexistent_workspace() {
+        let result = WorkspaceManager::new(
+            Path::new("/nonexistent/path/to/workspace"),
+            ResetStrategy::None,
+        )
+        .await;
+
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[tokio::test]
+    async fn test_workspace_manager_new_copy_strategy() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create some files in the workspace
+        tokio::fs::write(temp_dir.path().join("test.txt"), "hello")
+            .await
+            .unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::Copy)
+            .await
+            .unwrap();
+
+        assert_eq!(manager.workspace_path(), temp_dir.path());
+        // Should have created a backup
+        assert!(manager.backup_path.is_some());
+        let backup_path = manager.backup_path.as_ref().unwrap();
+        assert!(backup_path.exists());
+        assert!(backup_path.join("test.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn test_isolated_workspace_none_strategy() {
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = TempDir::new().unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::None)
+            .await
+            .unwrap();
+
+        let isolated = manager
+            .create_isolated_workspace("test-scenario", 1, output_dir.path())
+            .await
+            .unwrap();
+
+        // None strategy returns the original workspace
+        assert_eq!(isolated.path, temp_dir.path());
+        assert!(!isolated.is_worktree);
+    }
+
+    #[tokio::test]
+    async fn test_reset_none_strategy() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create a file
+        let file_path = temp_dir.path().join("test.txt");
+        tokio::fs::write(&file_path, "original").await.unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::None)
+            .await
+            .unwrap();
+
+        // Modify the file
+        tokio::fs::write(&file_path, "modified").await.unwrap();
+
+        // Reset with None strategy should do nothing
+        manager.reset().await.unwrap();
+
+        // File should still be modified
+        let content = tokio::fs::read_to_string(&file_path).await.unwrap();
+        assert_eq!(content, "modified");
+    }
+
+    #[tokio::test]
+    async fn test_reset_copy_restores_backup() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create initial files
+        tokio::fs::write(temp_dir.path().join("file1.txt"), "original1")
+            .await
+            .unwrap();
+        tokio::fs::write(temp_dir.path().join("file2.txt"), "original2")
+            .await
+            .unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::Copy)
+            .await
+            .unwrap();
+
+        // Modify files
+        tokio::fs::write(temp_dir.path().join("file1.txt"), "modified1")
+            .await
+            .unwrap();
+        tokio::fs::remove_file(temp_dir.path().join("file2.txt"))
+            .await
+            .unwrap();
+        tokio::fs::write(temp_dir.path().join("newfile.txt"), "new")
+            .await
+            .unwrap();
+
+        // Reset should restore from backup
+        manager.reset().await.unwrap();
+
+        // Original files should be restored
+        let content1 = tokio::fs::read_to_string(temp_dir.path().join("file1.txt"))
+            .await
+            .unwrap();
+        assert_eq!(content1, "original1");
+
+        let content2 = tokio::fs::read_to_string(temp_dir.path().join("file2.txt"))
+            .await
+            .unwrap();
+        assert_eq!(content2, "original2");
+
+        // New file might or might not exist depending on cp vs rsync behavior
+        // We're just testing the basic restore functionality
+    }
+
+    #[tokio::test]
+    async fn test_copy_directory_basic() {
+        let src = TempDir::new().unwrap();
+        let dest = TempDir::new().unwrap();
+
+        // Create source content
+        tokio::fs::write(src.path().join("file.txt"), "content")
+            .await
+            .unwrap();
+        tokio::fs::create_dir(src.path().join("subdir"))
+            .await
+            .unwrap();
+        tokio::fs::write(src.path().join("subdir/nested.txt"), "nested")
+            .await
+            .unwrap();
+
+        // Copy
+        let dest_path = dest.path().join("copied");
+        WorkspaceManager::copy_directory(src.path(), &dest_path)
+            .await
+            .unwrap();
+
+        // Verify
+        assert!(dest_path.join("file.txt").exists());
+        assert!(dest_path.join("subdir/nested.txt").exists());
+
+        let content = tokio::fs::read_to_string(dest_path.join("file.txt"))
+            .await
+            .unwrap();
+        assert_eq!(content, "content");
+    }
+
+    #[tokio::test]
+    async fn test_clear_directory() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create files and directories
+        tokio::fs::write(temp_dir.path().join("file.txt"), "content")
+            .await
+            .unwrap();
+        tokio::fs::create_dir(temp_dir.path().join("subdir"))
+            .await
+            .unwrap();
+        tokio::fs::write(temp_dir.path().join("subdir/nested.txt"), "nested")
+            .await
+            .unwrap();
+
+        // Clear
+        WorkspaceManager::clear_directory(temp_dir.path())
+            .await
+            .unwrap();
+
+        // Directory should be empty but still exist
+        assert!(temp_dir.path().exists());
+        let mut entries = tokio::fs::read_dir(temp_dir.path()).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_workspace_path_accessor() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::None)
+            .await
+            .unwrap();
+
+        assert_eq!(manager.workspace_path(), temp_dir.path());
+    }
+
+    #[tokio::test]
+    async fn test_workspace_manager_cleanup() {
+        let temp_dir = TempDir::new().unwrap();
+        tokio::fs::write(temp_dir.path().join("test.txt"), "content")
+            .await
+            .unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::Copy)
+            .await
+            .unwrap();
+
+        let backup_path = manager.backup_path.clone().unwrap();
+        assert!(backup_path.exists());
+
+        // Cleanup should remove backup
+        manager.cleanup().await;
+
+        assert!(!backup_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_create_copy_workspace() {
+        let temp_dir = TempDir::new().unwrap();
+        let output_dir = TempDir::new().unwrap();
+
+        // Create source content
+        tokio::fs::write(temp_dir.path().join("source.txt"), "source content")
+            .await
+            .unwrap();
+
+        let manager = WorkspaceManager::new(temp_dir.path(), ResetStrategy::Copy)
+            .await
+            .unwrap();
+
+        let isolated = manager
+            .create_isolated_workspace("test-scenario", 1, output_dir.path())
+            .await
+            .unwrap();
+
+        // Should create copy in output directory
+        assert!(isolated.path.exists());
+        assert!(isolated.path.join("source.txt").exists());
+        assert!(!isolated.is_worktree);
+
+        // Path should be in the expected location
+        assert!(isolated.path.to_string_lossy().contains("test-scenario"));
+        assert!(isolated.path.to_string_lossy().contains("run_1_workspace"));
     }
 }

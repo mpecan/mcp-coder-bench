@@ -463,3 +463,367 @@ impl ContainerExecutor {
         let _ = self.client.remove_container(container_name, true).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        BenchmarkConfig, ContainerConfig, ExecutionConfig, McpConfig, McpServerConfig,
+        OutputConfig, Scenario, TaskConfig,
+    };
+    use crate::container::client::MockDockerClient;
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    fn make_test_config(
+        workspace_path: &std::path::Path,
+        prompt_path: &std::path::Path,
+    ) -> BenchmarkConfig {
+        BenchmarkConfig {
+            name: "Test Benchmark".to_string(),
+            scenarios: vec![Scenario {
+                name: "baseline".to_string(),
+                description: "Test scenario".to_string(),
+                mcp_config: McpConfig::default(),
+                env: HashMap::new(),
+            }],
+            task: TaskConfig {
+                prompt_file: prompt_path.to_path_buf(),
+                workspace: workspace_path.to_path_buf(),
+                timeout_seconds: 60,
+                reset_strategy: "none".to_string(),
+            },
+            container: ContainerConfig::default(),
+            execution: ExecutionConfig::default(),
+            output: OutputConfig::default(),
+        }
+    }
+
+    fn make_scenario(name: &str) -> Scenario {
+        Scenario {
+            name: name.to_string(),
+            description: "Test".to_string(),
+            mcp_config: McpConfig::default(),
+            env: HashMap::new(),
+        }
+    }
+
+    fn make_scenario_with_mcp(name: &str) -> Scenario {
+        let mut mcp_servers = HashMap::new();
+        mcp_servers.insert(
+            "test-server".to_string(),
+            McpServerConfig {
+                command: "/usr/local/bin/server".to_string(),
+                args: vec!["--stdio".to_string()],
+                env: HashMap::new(),
+            },
+        );
+
+        Scenario {
+            name: name.to_string(),
+            description: "With MCP".to_string(),
+            mcp_config: McpConfig { mcp_servers },
+            env: HashMap::new(),
+        }
+    }
+
+    fn make_scenario_with_env(name: &str) -> Scenario {
+        let mut env = HashMap::new();
+        env.insert("CUSTOM_VAR".to_string(), "custom_value".to_string());
+        env.insert("DEBUG".to_string(), "true".to_string());
+
+        Scenario {
+            name: name.to_string(),
+            description: "With env".to_string(),
+            mcp_config: McpConfig::default(),
+            env,
+        }
+    }
+
+    #[test]
+    fn test_create_container_config_basic() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario("baseline");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, None, &workspace)
+            .unwrap();
+
+        assert_eq!(
+            container_config.image,
+            Some("test-image:latest".to_string())
+        );
+        assert_eq!(container_config.cmd, Some(cmd));
+        assert_eq!(container_config.working_dir, Some("/workspace".to_string()));
+
+        // Check env variables
+        let env = container_config.env.unwrap();
+        assert!(env.iter().any(|e| e.starts_with("ANTHROPIC_API_KEY=")));
+        assert!(
+            env.iter()
+                .any(|e| e == "CLAUDE_CODE_OUTPUT_FORMAT=stream-json")
+        );
+    }
+
+    #[test]
+    fn test_create_container_config_with_mcp() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+        let mcp_config = temp_dir.path().join("mcp.json");
+        std::fs::write(&mcp_config, "{}").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario_with_mcp("with-mcp");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, Some(&mcp_config), &workspace)
+            .unwrap();
+
+        // Check volume mounts include MCP config
+        let binds = container_config.host_config.unwrap().binds.unwrap();
+
+        assert_eq!(binds.len(), 2); // workspace + mcp config
+        assert!(binds.iter().any(|b| b.contains("/workspace")));
+        assert!(binds.iter().any(|b| b.contains(".mcp.json")));
+    }
+
+    #[test]
+    fn test_create_container_config_with_env() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario_with_env("with-env");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, None, &workspace)
+            .unwrap();
+
+        let env = container_config.env.unwrap();
+        assert!(env.iter().any(|e| e == "CUSTOM_VAR=custom_value"));
+        assert!(env.iter().any(|e| e == "DEBUG=true"));
+    }
+
+    #[test]
+    fn test_create_container_config_volume_mounts() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario("baseline");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, None, &workspace)
+            .unwrap();
+
+        let host_config = container_config.host_config.unwrap();
+        let binds = host_config.binds.unwrap();
+
+        // Should have workspace mount
+        assert_eq!(binds.len(), 1);
+        assert!(binds[0].contains(":rw"));
+        assert!(binds[0].contains("/workspace"));
+    }
+
+    #[test]
+    fn test_create_container_config_nonexistent_workspace() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("nonexistent");
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario("baseline");
+        let cmd = vec!["test prompt".to_string()];
+
+        let result = executor.create_container_config(&scenario, &cmd, None, &workspace);
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_register_unregister_container() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        // Register containers
+        executor.register_container("container-1").await;
+        executor.register_container("container-2").await;
+
+        {
+            let containers = executor.active_containers.read().await;
+            assert!(containers.contains("container-1"));
+            assert!(containers.contains("container-2"));
+            assert_eq!(containers.len(), 2);
+        }
+
+        // Unregister one
+        executor.unregister_container("container-1").await;
+
+        {
+            let containers = executor.active_containers.read().await;
+            assert!(!containers.contains("container-1"));
+            assert!(containers.contains("container-2"));
+            assert_eq!(containers.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_all() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+
+        let mut mock = MockDockerClient::new();
+        mock.expect_kill_container().times(2).returning(|_| Ok(()));
+        mock.expect_remove_container()
+            .times(2)
+            .returning(|_, _| Ok(()));
+
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        // Register containers
+        executor.register_container("cleanup-1").await;
+        executor.register_container("cleanup-2").await;
+
+        // Cleanup all
+        executor.cleanup_all().await;
+    }
+
+    #[test]
+    fn test_container_output_debug() {
+        let output = ContainerOutput {
+            raw_output: "test output".to_string(),
+            exit_code: 0,
+            wall_time_seconds: 30.5,
+        };
+
+        let debug_str = format!("{:?}", output);
+        assert!(debug_str.contains("test output"));
+        assert!(debug_str.contains("0"));
+        assert!(debug_str.contains("30.5"));
+    }
+
+    #[test]
+    fn test_container_output_clone() {
+        let output = ContainerOutput {
+            raw_output: "test output".to_string(),
+            exit_code: 0,
+            wall_time_seconds: 30.5,
+        };
+
+        let cloned = output.clone();
+        assert_eq!(cloned.raw_output, output.raw_output);
+        assert_eq!(cloned.exit_code, output.exit_code);
+        assert_eq!(cloned.wall_time_seconds, output.wall_time_seconds);
+    }
+
+    #[tokio::test]
+    async fn test_with_client_constructor() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+
+        let executor =
+            ContainerExecutor::with_client(Arc::new(mock), &config, "custom-image:v1".to_string());
+
+        assert_eq!(executor.image_tag, "custom-image:v1");
+    }
+
+    #[test]
+    fn test_executor_is_clone() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let cloned = executor.clone();
+        assert_eq!(cloned.image_tag, executor.image_tag);
+    }
+}

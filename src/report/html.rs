@@ -603,7 +603,10 @@ fn format_value(value: f64, unit: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::TokenMetrics;
+    use crate::metrics::{
+        ComparisonDelta, ConfidenceIntervalData, SignificanceData, TokenMetrics,
+        statistics::DistributionData,
+    };
 
     fn make_summary(scenario: &str, tokens: u64, cost: f64) -> ScenarioSummary {
         ScenarioSummary {
@@ -656,5 +659,294 @@ mod tests {
         assert!(svg.contains("test1"));
         assert!(svg.contains("test2"));
         assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn test_svg_bar_chart_empty() {
+        let data: Vec<(&str, f64)> = vec![];
+        let svg = svg_bar_chart(&data, "Tokens", 400, 100);
+        assert!(svg.is_empty());
+    }
+
+    #[test]
+    fn test_svg_bar_chart_usd_unit() {
+        let data = vec![("test", 0.1234)];
+        let svg = svg_bar_chart(&data, "USD", 400, 100);
+        assert!(svg.contains("$0.1234"));
+    }
+
+    #[test]
+    fn test_svg_histogram() {
+        let dist = DistributionData {
+            min: 1000.0,
+            max: 10000.0,
+            median: 5000.0,
+            p25: 3000.0,
+            p75: 7000.0,
+            buckets: vec![
+                crate::metrics::statistics::HistogramBucket {
+                    lower: 1000.0,
+                    upper: 4000.0,
+                    count: 5,
+                },
+                crate::metrics::statistics::HistogramBucket {
+                    lower: 4000.0,
+                    upper: 7000.0,
+                    count: 10,
+                },
+                crate::metrics::statistics::HistogramBucket {
+                    lower: 7000.0,
+                    upper: 10000.0,
+                    count: 3,
+                },
+            ],
+        };
+
+        let svg = svg_histogram(&dist, 400, 150);
+
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("<rect"));
+        assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn test_svg_histogram_empty() {
+        let dist = DistributionData {
+            min: 0.0,
+            max: 0.0,
+            median: 0.0,
+            p25: 0.0,
+            p75: 0.0,
+            buckets: vec![],
+        };
+
+        let svg = svg_histogram(&dist, 400, 150);
+        assert!(svg.is_empty());
+    }
+
+    #[test]
+    fn test_format_comparison_html() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 0.40)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -25.0,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let html = format_comparison(&comparison).unwrap();
+
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("Benchmark Comparison"));
+        assert!(html.contains("baseline"));
+        assert!(html.contains("with-mcp"));
+        assert!(html.contains("positive")); // Negative change should have positive class
+    }
+
+    #[test]
+    fn test_format_comparison_with_significance() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 0.40)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -25.0,
+                token_significance: Some(SignificanceData {
+                    p_value: 0.01,
+                    is_significant: true,
+                    effect_size: 1.5,
+                    effect_label: "large".to_string(),
+                }),
+                cost_significance: None,
+            }],
+        };
+
+        let html = format_comparison(&comparison).unwrap();
+
+        assert!(html.contains("significant"));
+        assert!(html.contains("p=0.010"));
+        assert!(html.contains("large"));
+    }
+
+    #[test]
+    fn test_format_summaries_with_statistics() {
+        let mut summary = make_summary("test", 10000, 0.50);
+        summary.ci_tokens = Some(ConfidenceIntervalData {
+            lower: 9500.0,
+            upper: 10500.0,
+            confidence_level: 0.95,
+        });
+        summary.ci_cost = Some(ConfidenceIntervalData {
+            lower: 0.45,
+            upper: 0.55,
+            confidence_level: 0.95,
+        });
+        summary.outlier_runs = vec![2];
+
+        let html = format_summaries(&[summary]).unwrap();
+
+        assert!(html.contains("Statistical Analysis"));
+        assert!(html.contains("95% CI"));
+    }
+
+    #[test]
+    fn test_format_summaries_with_distribution() {
+        let mut summary = make_summary("test", 10000, 0.50);
+        summary.token_distribution = Some(DistributionData {
+            min: 8000.0,
+            max: 12000.0,
+            median: 10000.0,
+            p25: 9000.0,
+            p75: 11000.0,
+            buckets: vec![
+                crate::metrics::statistics::HistogramBucket {
+                    lower: 8000.0,
+                    upper: 10000.0,
+                    count: 5,
+                },
+                crate::metrics::statistics::HistogramBucket {
+                    lower: 10000.0,
+                    upper: 12000.0,
+                    count: 3,
+                },
+            ],
+        });
+
+        let html = format_summaries(&[summary]).unwrap();
+
+        assert!(html.contains("Token Distribution"));
+        assert!(html.contains("<svg")); // Histogram SVG
+    }
+
+    #[test]
+    fn test_format_summaries_empty() {
+        let html = format_summaries(&[]).unwrap();
+
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("No data available"));
+    }
+
+    #[test]
+    fn test_format_comparison_empty_deltas() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 0.40)],
+            deltas: vec![],
+        };
+
+        let html = format_comparison(&comparison).unwrap();
+
+        assert!(html.contains("No comparison data available"));
+    }
+
+    #[test]
+    fn test_format_tokens_formatting() {
+        assert_eq!(format_tokens(500), "500");
+        assert_eq!(format_tokens(1500), "1.5K");
+        assert_eq!(format_tokens(1500000), "1.50M");
+    }
+
+    #[test]
+    fn test_format_value_with_units() {
+        assert_eq!(format_value(0.1234, "USD"), "$0.1234");
+        assert_eq!(format_value(1500.0, "Tokens"), "1.5K");
+        assert_eq!(format_value(3.14159, "other"), "3.14");
+    }
+
+    #[test]
+    fn test_html_header_footer() {
+        let header = html_header("Test Title");
+        assert!(header.contains("<!DOCTYPE html>"));
+        assert!(header.contains("Test Title"));
+        assert!(header.contains("<style>"));
+
+        let footer = html_footer();
+        assert!(footer.contains("</body>"));
+        assert!(footer.contains("</html>"));
+        assert!(footer.contains("mcp-coder-bench"));
+    }
+
+    #[test]
+    fn test_format_results_table() {
+        let summaries = vec![
+            make_summary("baseline", 10000, 0.50),
+            make_summary("with-mcp", 8000, 0.40),
+        ];
+
+        let table = format_results_table(&summaries);
+
+        assert!(table.contains("<table>"));
+        assert!(table.contains("<thead>"));
+        assert!(table.contains("<tbody>"));
+        assert!(table.contains("baseline"));
+        assert!(table.contains("with-mcp"));
+        assert!(table.contains("$0.50"));
+        assert!(table.contains("100%")); // success rate
+    }
+
+    #[test]
+    fn test_format_deltas_table() {
+        let comparison = Comparison {
+            baseline: vec![],
+            comparison: vec![],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -25.0,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let table = format_deltas_table(&comparison);
+
+        assert!(table.contains("<table>"));
+        assert!(table.contains("baseline"));
+        assert!(table.contains("with-mcp"));
+        assert!(table.contains("positive")); // negative delta should be positive class
+    }
+
+    #[test]
+    fn test_positive_delta_uses_negative_class() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 8000, 0.40)],
+            comparison: vec![make_summary("worse", 10000, 0.50)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "worse".to_string(),
+                token_delta: 2000, // Positive = regression
+                token_percent_change: 25.0,
+                cost_delta: 0.10,
+                cost_percent_change: 25.0,
+                time_delta: 10.0,
+                time_percent_change: 20.0,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let html = format_comparison(&comparison).unwrap();
+
+        assert!(html.contains("negative")); // Positive delta should have negative class
     }
 }

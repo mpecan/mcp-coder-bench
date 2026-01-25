@@ -323,3 +323,177 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
 
     Ok(metrics)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{ScenarioSummary, TokenMetrics};
+    use tempfile::TempDir;
+
+    fn make_run_metrics(scenario: &str, run_number: u32, tokens: u64) -> RunMetrics {
+        RunMetrics {
+            scenario: scenario.to_string(),
+            run_number,
+            tokens: TokenMetrics {
+                input_tokens: tokens,
+                output_tokens: 1000,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            cost_usd: tokens as f64 * 0.00001,
+            wall_time_seconds: 60.0,
+            tool_calls: Vec::new(),
+            mcp_tool_calls: Vec::new(),
+            mcp_used: false,
+            success: true,
+            error: None,
+        }
+    }
+
+    fn make_summary(scenario: &str, tokens: u64, cost: f64, time: f64) -> ScenarioSummary {
+        ScenarioSummary {
+            scenario: scenario.to_string(),
+            run_count: 3,
+            avg_tokens: TokenMetrics {
+                input_tokens: tokens,
+                output_tokens: 0,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            avg_cost_usd: cost,
+            avg_wall_time_seconds: time,
+            stddev_total_tokens: 100.0,
+            stddev_cost_usd: 0.01,
+            success_rate: 1.0,
+            tool_usage: Vec::new(),
+            mcp_tool_usage: Vec::new(),
+            mcp_used_count: 0,
+            ci_tokens: None,
+            ci_cost: None,
+            outlier_runs: Vec::new(),
+            token_distribution: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_load_results_multiple_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+        let results_dir = temp_dir.path().join("results");
+        tokio::fs::create_dir(&results_dir).await.unwrap();
+
+        // Create results.json
+        let metrics = vec![
+            make_run_metrics("baseline", 1, 10000),
+            make_run_metrics("baseline", 2, 11000),
+        ];
+        tokio::fs::write(
+            results_dir.join("results.json"),
+            serde_json::to_string(&metrics).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let loaded = load_results(&results_dir).await.unwrap();
+        assert_eq!(loaded.len(), 2);
+    }
+
+    #[test]
+    fn test_format_multi_comparison_markdown() {
+        let multi = MultiComparison::new(vec![
+            make_summary("baseline", 10000, 0.50, 60.0),
+            make_summary("with-mcp", 8000, 0.40, 45.0),
+            make_summary("no-cache", 12000, 0.60, 90.0),
+        ]);
+
+        let output = format_multi_comparison_markdown(&multi);
+
+        // Check structure
+        assert!(output.contains("# Multi-Scenario Comparison"));
+        assert!(output.contains("## Best Performers"));
+        assert!(output.contains("## Scenarios"));
+
+        // Check best performers
+        assert!(output.contains("with-mcp")); // Should be best in all categories
+
+        // Check table headers
+        assert!(output.contains("| Scenario | Avg Tokens | Avg Cost | Avg Time |"));
+    }
+
+    #[test]
+    fn test_format_multi_comparison_html() {
+        let multi = MultiComparison::new(vec![
+            make_summary("baseline", 10000, 0.50, 60.0),
+            make_summary("with-mcp", 8000, 0.40, 45.0),
+        ]);
+
+        let output = format_multi_comparison_html(&multi);
+
+        // Check HTML structure
+        assert!(output.contains("<!DOCTYPE html>"));
+        assert!(output.contains("<html>"));
+        assert!(output.contains("</html>"));
+        assert!(output.contains("<h1>Multi-Scenario Comparison</h1>"));
+        assert!(output.contains("<h2>Best Performers</h2>"));
+        assert!(output.contains("<h2>Scenarios</h2>"));
+
+        // Check styling
+        assert!(output.contains("class=\"best\""));
+    }
+
+    #[test]
+    fn test_format_multi_comparison_table() {
+        let multi = MultiComparison::new(vec![
+            make_summary("baseline", 10000, 0.50, 60.0),
+            make_summary("with-mcp", 8000, 0.40, 45.0),
+        ]);
+
+        let output = format_multi_comparison_table(&multi);
+
+        // Check structure
+        assert!(output.contains("Multi-Scenario Comparison"));
+        assert!(output.contains("Best Performers:"));
+        assert!(output.contains("Scenarios:"));
+
+        // Check scenario names appear
+        assert!(output.contains("baseline"));
+        assert!(output.contains("with-mcp"));
+    }
+
+    #[test]
+    fn test_format_multi_comparison_pairwise() {
+        let multi = MultiComparison::new(vec![
+            make_summary("baseline", 10000, 0.50, 60.0),
+            make_summary("with-mcp", 8000, 0.40, 45.0),
+            make_summary("no-cache", 12000, 0.60, 90.0),
+        ]);
+
+        let output = format_multi_comparison_markdown(&multi);
+
+        // Should have pairwise comparisons section
+        assert!(output.contains("## Pairwise Comparisons"));
+
+        // Should have percentage changes
+        assert!(output.contains("%"));
+    }
+
+    #[tokio::test]
+    async fn test_load_results_empty() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let loaded = load_results(temp_dir.path()).await.unwrap();
+        assert!(loaded.is_empty());
+    }
+
+    #[test]
+    fn test_multi_comparison_identifies_best() {
+        let multi = MultiComparison::new(vec![
+            make_summary("slow-expensive", 15000, 0.75, 120.0),
+            make_summary("fast-cheap", 5000, 0.25, 30.0),
+            make_summary("medium", 10000, 0.50, 60.0),
+        ]);
+
+        assert_eq!(multi.best.lowest_tokens, "fast-cheap");
+        assert_eq!(multi.best.lowest_cost, "fast-cheap");
+        assert_eq!(multi.best.fastest_time, "fast-cheap");
+    }
+}

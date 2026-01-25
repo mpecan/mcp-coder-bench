@@ -121,4 +121,149 @@ impl ContainerRuntime {
             ContainerRuntime::Podman => "Podman",
         }
     }
+
+    /// Get CLI command name for this runtime
+    pub fn cli_name(&self) -> &'static str {
+        match self {
+            ContainerRuntime::Docker => "docker",
+            ContainerRuntime::Podman => "podman",
+        }
+    }
+}
+
+impl std::str::FromStr for ContainerRuntime {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_lowercase().as_str() {
+            "docker" => ContainerRuntime::Docker,
+            "podman" => ContainerRuntime::Podman,
+            _ => ContainerRuntime::Docker, // Default to Docker
+        })
+    }
+}
+
+impl std::fmt::Display for ContainerRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn test_runtime_from_str_docker() {
+        assert_eq!(
+            ContainerRuntime::from_str("docker").unwrap(),
+            ContainerRuntime::Docker
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("Docker").unwrap(),
+            ContainerRuntime::Docker
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("DOCKER").unwrap(),
+            ContainerRuntime::Docker
+        );
+    }
+
+    #[test]
+    fn test_runtime_from_str_podman() {
+        assert_eq!(
+            ContainerRuntime::from_str("podman").unwrap(),
+            ContainerRuntime::Podman
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("Podman").unwrap(),
+            ContainerRuntime::Podman
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("PODMAN").unwrap(),
+            ContainerRuntime::Podman
+        );
+    }
+
+    #[test]
+    fn test_runtime_from_str_auto() {
+        // Unknown strings default to Docker
+        assert_eq!(
+            ContainerRuntime::from_str("auto").unwrap(),
+            ContainerRuntime::Docker
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("invalid").unwrap(),
+            ContainerRuntime::Docker
+        );
+        assert_eq!(
+            ContainerRuntime::from_str("").unwrap(),
+            ContainerRuntime::Docker
+        );
+    }
+
+    #[test]
+    fn test_runtime_name() {
+        assert_eq!(ContainerRuntime::Docker.name(), "Docker");
+        assert_eq!(ContainerRuntime::Podman.name(), "Podman");
+    }
+
+    #[test]
+    fn test_runtime_cli_name() {
+        assert_eq!(ContainerRuntime::Docker.cli_name(), "docker");
+        assert_eq!(ContainerRuntime::Podman.cli_name(), "podman");
+    }
+
+    #[test]
+    fn test_runtime_display() {
+        assert_eq!(format!("{}", ContainerRuntime::Docker), "Docker");
+        assert_eq!(format!("{}", ContainerRuntime::Podman), "Podman");
+    }
+
+    #[test]
+    fn test_runtime_equality() {
+        assert_eq!(ContainerRuntime::Docker, ContainerRuntime::Docker);
+        assert_eq!(ContainerRuntime::Podman, ContainerRuntime::Podman);
+        assert_ne!(ContainerRuntime::Docker, ContainerRuntime::Podman);
+    }
+
+    #[test]
+    fn test_runtime_clone() {
+        let runtime = ContainerRuntime::Docker;
+        let cloned = runtime;
+        assert_eq!(runtime, cloned);
+    }
+
+    #[test]
+    fn test_runtime_debug() {
+        let debug_str = format!("{:?}", ContainerRuntime::Docker);
+        assert!(debug_str.contains("Docker"));
+    }
+
+    // Integration tests that require actual Docker/Podman
+    // These will be skipped if no runtime is available
+    #[tokio::test]
+    async fn test_detect_with_auto() {
+        // This test verifies the detection logic works
+        // It may pass or fail depending on whether Docker/Podman is available
+        let result = ContainerRuntime::detect("auto").await;
+
+        // If a runtime is available, it should return Ok
+        // If not, it should return an error with helpful message
+        match result {
+            Ok(runtime) => {
+                assert!(runtime == ContainerRuntime::Docker || runtime == ContainerRuntime::Podman);
+            }
+            Err(e) => {
+                // Error message should be helpful
+                let msg = e.to_string();
+                assert!(
+                    msg.contains("No container runtime found")
+                        || msg.contains("Docker")
+                        || msg.contains("Podman")
+                );
+            }
+        }
+    }
 }

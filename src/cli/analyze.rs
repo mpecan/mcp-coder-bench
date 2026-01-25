@@ -164,3 +164,180 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
 
     Ok(metrics)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::TokenMetrics;
+    use tempfile::TempDir;
+
+    fn make_run_metrics(scenario: &str, run_number: u32, tokens: u64) -> RunMetrics {
+        RunMetrics {
+            scenario: scenario.to_string(),
+            run_number,
+            tokens: TokenMetrics {
+                input_tokens: tokens,
+                output_tokens: 1000,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            cost_usd: tokens as f64 * 0.00001,
+            wall_time_seconds: 60.0,
+            tool_calls: Vec::new(),
+            mcp_tool_calls: Vec::new(),
+            mcp_used: false,
+            success: true,
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_load_results_from_combined_json() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create combined results.json
+        let metrics = vec![
+            make_run_metrics("baseline", 1, 10000),
+            make_run_metrics("baseline", 2, 11000),
+            make_run_metrics("with-mcp", 1, 8000),
+        ];
+        let json = serde_json::to_string(&metrics).unwrap();
+        tokio::fs::write(temp_dir.path().join("results.json"), &json)
+            .await
+            .unwrap();
+
+        let loaded = load_results(temp_dir.path()).await.unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].scenario, "baseline");
+        assert_eq!(loaded[2].scenario, "with-mcp");
+    }
+
+    #[tokio::test]
+    async fn test_load_results_from_scenario_dirs() {
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create scenario directories with individual run files
+        let baseline_dir = temp_dir.path().join("baseline");
+        tokio::fs::create_dir(&baseline_dir).await.unwrap();
+
+        let run1 = make_run_metrics("baseline", 1, 10000);
+        let run2 = make_run_metrics("baseline", 2, 11000);
+        tokio::fs::write(
+            baseline_dir.join("run_1.json"),
+            serde_json::to_string(&run1).unwrap(),
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            baseline_dir.join("run_2.json"),
+            serde_json::to_string(&run2).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let loaded = load_results(temp_dir.path()).await.unwrap();
+        assert_eq!(loaded.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_load_results_empty_dir() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let loaded = load_results(temp_dir.path()).await.unwrap();
+        assert!(loaded.is_empty());
+    }
+
+    #[test]
+    fn test_filter_outliers() {
+        // Create metrics with one clear outlier
+        let metrics = vec![
+            make_run_metrics("test", 1, 10000),
+            make_run_metrics("test", 2, 10500),
+            make_run_metrics("test", 3, 10200),
+            make_run_metrics("test", 4, 10300),
+            make_run_metrics("test", 5, 50000), // Outlier
+        ];
+
+        let filtered = filter_outliers(&metrics);
+
+        // Should have removed the outlier
+        assert_eq!(filtered.len(), 4);
+        assert!(!filtered.iter().any(|m| m.tokens.input_tokens == 50000));
+    }
+
+    #[test]
+    fn test_filter_outliers_not_enough_data() {
+        // With less than 4 data points, no outlier detection
+        let metrics = vec![
+            make_run_metrics("test", 1, 10000),
+            make_run_metrics("test", 2, 50000), // Would be outlier with more data
+            make_run_metrics("test", 3, 10500),
+        ];
+
+        let filtered = filter_outliers(&metrics);
+
+        // Should keep all since not enough data
+        assert_eq!(filtered.len(), 3);
+    }
+
+    #[test]
+    fn test_filter_outliers_by_scenario() {
+        // Outliers should be detected per-scenario
+        let metrics = vec![
+            make_run_metrics("baseline", 1, 10000),
+            make_run_metrics("baseline", 2, 10500),
+            make_run_metrics("baseline", 3, 10200),
+            make_run_metrics("baseline", 4, 10300),
+            make_run_metrics("baseline", 5, 50000), // Outlier in baseline
+            make_run_metrics("with-mcp", 1, 8000),
+            make_run_metrics("with-mcp", 2, 8500),
+            make_run_metrics("with-mcp", 3, 8200),
+            make_run_metrics("with-mcp", 4, 8300),
+            make_run_metrics("with-mcp", 5, 40000), // Outlier in with-mcp
+        ];
+
+        let filtered = filter_outliers(&metrics);
+
+        // Should have removed both outliers (one from each scenario)
+        assert_eq!(filtered.len(), 8);
+
+        let baseline_count = filtered.iter().filter(|m| m.scenario == "baseline").count();
+        let with_mcp_count = filtered.iter().filter(|m| m.scenario == "with-mcp").count();
+        assert_eq!(baseline_count, 4);
+        assert_eq!(with_mcp_count, 4);
+    }
+
+    #[test]
+    fn test_filter_outliers_empty() {
+        let metrics: Vec<RunMetrics> = Vec::new();
+        let filtered = filter_outliers(&metrics);
+        assert!(filtered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_load_results_ignores_invalid_json() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let scenario_dir = temp_dir.path().join("test");
+        tokio::fs::create_dir(&scenario_dir).await.unwrap();
+
+        // Write valid run
+        let valid = make_run_metrics("test", 1, 10000);
+        tokio::fs::write(
+            scenario_dir.join("run_1.json"),
+            serde_json::to_string(&valid).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        // Write invalid JSON
+        tokio::fs::write(scenario_dir.join("run_2.json"), "not valid json")
+            .await
+            .unwrap();
+
+        let loaded = load_results(temp_dir.path()).await.unwrap();
+
+        // Should only load the valid one
+        assert_eq!(loaded.len(), 1);
+    }
+}

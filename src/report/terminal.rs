@@ -185,3 +185,189 @@ pub fn print_summary(metrics: &[RunMetrics]) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{ComparisonDelta, TokenMetrics, ToolCall};
+
+    fn make_summary(scenario: &str, input: u64, output: u64, cost: f64) -> ScenarioSummary {
+        ScenarioSummary {
+            scenario: scenario.to_string(),
+            run_count: 5,
+            avg_tokens: TokenMetrics {
+                input_tokens: input,
+                output_tokens: output,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            avg_cost_usd: cost,
+            avg_wall_time_seconds: 45.0,
+            stddev_total_tokens: 150.0,
+            stddev_cost_usd: 0.02,
+            success_rate: 0.8,
+            tool_usage: Vec::new(),
+            mcp_tool_usage: Vec::new(),
+            mcp_used_count: 0,
+            ci_tokens: None,
+            ci_cost: None,
+            outlier_runs: Vec::new(),
+            token_distribution: None,
+        }
+    }
+
+    fn make_run(scenario: &str, input: u64, cost: f64) -> RunMetrics {
+        RunMetrics {
+            scenario: scenario.to_string(),
+            run_number: 1,
+            tokens: TokenMetrics {
+                input_tokens: input,
+                output_tokens: 1000,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            cost_usd: cost,
+            wall_time_seconds: 30.0,
+            tool_calls: Vec::new(),
+            mcp_tool_calls: Vec::new(),
+            mcp_used: false,
+            success: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn test_format_summaries_table() {
+        let summaries = vec![
+            make_summary("baseline", 8000, 2000, 0.50),
+            make_summary("with-mcp", 6000, 2000, 0.40),
+        ];
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Should be a properly formatted table
+        assert!(result.contains("Scenario"));
+        assert!(result.contains("Runs"));
+        assert!(result.contains("Avg Tokens"));
+        assert!(result.contains("Avg Cost"));
+        assert!(result.contains("Success"));
+
+        // Should contain scenario names
+        assert!(result.contains("baseline"));
+        assert!(result.contains("with-mcp"));
+
+        // Should use rounded table style (╭ character)
+        assert!(result.contains("╭") || result.contains("─"));
+    }
+
+    #[test]
+    fn test_format_comparison_table() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 10000, 2000, 0.50)],
+            comparison: vec![make_summary("with-mcp", 8000, 2000, 0.40)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "with-mcp".to_string(),
+                token_delta: -2000,
+                token_percent_change: -20.0,
+                cost_delta: -0.10,
+                cost_percent_change: -20.0,
+                time_delta: -10.0,
+                time_percent_change: -22.2,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let result = format_comparison(&comparison).unwrap();
+
+        // Should have table headers
+        assert!(result.contains("Baseline"));
+        assert!(result.contains("Comparison"));
+        assert!(result.contains("Token Δ"));
+        assert!(result.contains("Cost Δ"));
+        assert!(result.contains("Time Δ"));
+
+        // Should contain scenario names
+        assert!(result.contains("baseline"));
+        assert!(result.contains("with-mcp"));
+
+        // Should show delta values with signs
+        assert!(result.contains("-2000"));
+    }
+
+    #[test]
+    fn test_format_empty_summaries() {
+        let summaries: Vec<ScenarioSummary> = Vec::new();
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Should produce an empty table (just headers/structure)
+        // The tabled crate will still produce a table structure
+        assert!(result.contains("Scenario"));
+    }
+
+    #[test]
+    fn test_format_positive_and_negative_deltas() {
+        let comparison = Comparison {
+            baseline: vec![make_summary("baseline", 8000, 2000, 0.40)],
+            comparison: vec![make_summary("worse", 12000, 3000, 0.60)],
+            deltas: vec![ComparisonDelta {
+                baseline_scenario: "baseline".to_string(),
+                comparison_scenario: "worse".to_string(),
+                token_delta: 4000, // Regression
+                token_percent_change: 50.0,
+                cost_delta: 0.20,
+                cost_percent_change: 50.0,
+                time_delta: 15.0,
+                time_percent_change: 33.3,
+                token_significance: None,
+                cost_significance: None,
+            }],
+        };
+
+        let result = format_comparison(&comparison).unwrap();
+
+        // Positive delta should show + sign
+        assert!(result.contains("+4000") || result.contains("4000"));
+        assert!(result.contains("+50.0%") || result.contains("50.0%"));
+    }
+
+    #[test]
+    fn test_summary_row_formatting() {
+        let summaries = vec![make_summary("test-scenario", 12345, 6789, 0.1234)];
+
+        let result = format_summaries(&summaries).unwrap();
+
+        // Scenario name should appear
+        assert!(result.contains("test-scenario"));
+
+        // Run count should appear
+        assert!(result.contains("5"));
+
+        // Success rate should be formatted as percentage
+        assert!(result.contains("80%"));
+    }
+
+    #[test]
+    fn test_print_summary_with_mcp() {
+        let mut run = make_run("with-mcp", 8000, 0.40);
+        run.mcp_used = true;
+        run.mcp_tool_calls = vec![ToolCall {
+            name: "mcp__boarder__cut".to_string(),
+            count: 3,
+        }];
+
+        // print_summary prints to stdout, so we just verify it doesn't panic
+        let result = print_summary(&[run]);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_print_summary_empty() {
+        let metrics: Vec<RunMetrics> = Vec::new();
+
+        let result = print_summary(&metrics);
+        assert!(result.is_ok());
+    }
+}

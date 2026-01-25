@@ -311,4 +311,177 @@ mod tests {
         let result = check_git_repo(temp_dir.path());
         assert!(result.passed);
     }
+
+    #[test]
+    fn test_check_prompt_file_exists() {
+        let temp_dir = TempDir::new().unwrap();
+        let prompt_path = temp_dir.path().join("prompt.md");
+
+        // File doesn't exist
+        let result = check_prompt_file(&prompt_path);
+        assert!(!result.passed);
+        assert!(result.message.contains("Not found"));
+
+        // Create file
+        std::fs::write(&prompt_path, "# Task prompt").unwrap();
+        let result = check_prompt_file(&prompt_path);
+        assert!(result.passed);
+        assert!(result.message.contains("Found at"));
+    }
+
+    #[test]
+    fn test_check_prompt_file_is_directory() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir_path = temp_dir.path().join("prompt_dir");
+
+        // Create directory instead of file
+        std::fs::create_dir(&dir_path).unwrap();
+
+        let result = check_prompt_file(&dir_path);
+        assert!(!result.passed);
+        assert!(result.message.contains("not a file"));
+    }
+
+    #[test]
+    fn test_check_workspace_is_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let file_path = temp_dir.path().join("workspace_file");
+
+        // Create file instead of directory
+        std::fs::write(&file_path, "content").unwrap();
+
+        let result = check_workspace(&file_path);
+        assert!(!result.passed);
+        assert!(result.message.contains("not a directory"));
+    }
+
+    #[test]
+    fn test_check_api_key_not_set() {
+        // Temporarily unset the API key
+        let original = std::env::var("ANTHROPIC_API_KEY").ok();
+        // SAFETY: Environment variable operations are unsafe in multi-threaded tests
+        // but this test doesn't rely on the environment state from other tests
+        unsafe {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
+
+        let result = check_api_key();
+        assert!(!result.passed);
+        assert!(result.message.contains("not set"));
+
+        // Restore original if it existed
+        if let Some(key) = original {
+            // SAFETY: Restoring original state
+            unsafe {
+                std::env::set_var("ANTHROPIC_API_KEY", key);
+            }
+        }
+    }
+
+    #[test]
+    fn test_check_api_key_empty() {
+        // Temporarily set empty API key
+        let original = std::env::var("ANTHROPIC_API_KEY").ok();
+        // SAFETY: Environment variable operations are unsafe in multi-threaded tests
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "");
+        }
+
+        let result = check_api_key();
+        assert!(!result.passed);
+
+        // Restore original
+        // SAFETY: Restoring original state
+        unsafe {
+            if let Some(key) = original {
+                std::env::set_var("ANTHROPIC_API_KEY", key);
+            } else {
+                std::env::remove_var("ANTHROPIC_API_KEY");
+            }
+        }
+    }
+
+    #[test]
+    fn test_check_api_key_set() {
+        // Temporarily set a valid API key
+        let original = std::env::var("ANTHROPIC_API_KEY").ok();
+        // SAFETY: Environment variable operations are unsafe in multi-threaded tests
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test123456789");
+        }
+
+        let result = check_api_key();
+        assert!(result.passed);
+        // Should mask the key
+        assert!(result.message.contains("..."));
+
+        // Restore original
+        // SAFETY: Restoring original state
+        unsafe {
+            if let Some(key) = original {
+                std::env::set_var("ANTHROPIC_API_KEY", key);
+            } else {
+                std::env::remove_var("ANTHROPIC_API_KEY");
+            }
+        }
+    }
+
+    #[test]
+    fn test_validation_result_pass() {
+        let result = ValidationResult::pass("Test", "Success message");
+        assert!(result.passed);
+        assert_eq!(result.name, "Test");
+        assert_eq!(result.message, "Success message");
+    }
+
+    #[test]
+    fn test_validation_result_fail() {
+        let result = ValidationResult::fail("Test", "Failure message");
+        assert!(!result.passed);
+        assert_eq!(result.name, "Test");
+        assert_eq!(result.message, "Failure message");
+    }
+
+    #[test]
+    fn test_check_config_syntax_valid() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.yaml");
+
+        // Create valid config
+        let valid_config = r#"
+name: "Test"
+scenarios:
+  - name: "baseline"
+    mcp_config: {}
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+"#;
+        std::fs::write(&config_path, valid_config).unwrap();
+
+        let result = check_config_syntax(&config_path);
+        assert!(result.is_ok());
+        let (validation, config) = result.unwrap();
+        assert!(validation.passed);
+        assert_eq!(config.name, "Test");
+    }
+
+    #[test]
+    fn test_check_config_syntax_invalid() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.yaml");
+
+        // Create invalid config (missing required fields)
+        let invalid_config = r#"
+name: "Test"
+# Missing scenarios and task
+"#;
+        std::fs::write(&config_path, invalid_config).unwrap();
+
+        let result = check_config_syntax(&config_path);
+        assert!(result.is_err());
+        let validation = result.unwrap_err();
+        assert!(!validation.passed);
+        assert!(validation.message.contains("Invalid"));
+    }
 }
