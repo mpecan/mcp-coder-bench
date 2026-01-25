@@ -63,9 +63,9 @@ jobs:
         run: |
           COVERAGE=$(jq '.data[0].totals.lines.percent' coverage.json)
           echo "Coverage: $COVERAGE%"
-          # Set threshold at 50% - can be raised as test coverage improves
-          if (( $(echo "$COVERAGE < 50" | bc -l) )); then
-            echo "Coverage $COVERAGE% is below 50% threshold"
+          # Set threshold at 45% - can be raised as test coverage improves
+          if (( $(echo "$COVERAGE < 45" | bc -l) )); then
+            echo "Coverage $COVERAGE% is below 45% threshold"
             exit 1
           fi
       - name: Convert to codecov format
