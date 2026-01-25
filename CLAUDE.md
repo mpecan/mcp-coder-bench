@@ -4,14 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-mcp-coder-bench is a Rust-based benchmarking tool for measuring MCP (Model Context Protocol) server effectiveness in LLM-assisted development. It supports parallel container execution with Docker/Podman, YAML configuration, and multi-format output (JSON, CSV, Markdown, HTML, terminal tables).
+mcp-coder-bench is a Rust-based benchmarking tool for measuring MCP (Model Context Protocol) server effectiveness in LLM-assisted development. It runs Claude Code in containers with and without MCP servers, comparing token usage, cost, and task completion.
 
-**Status**: Phase 3 complete (analysis & reporting). The tool now includes:
-- Full statistical analysis (confidence intervals, significance testing, effect sizes)
-- Enhanced metrics collection with tool call parsing
-- Professional report generation (Markdown with charts, HTML with SVG visualizations)
-- Multi-scenario comparison support
-- Outlier detection and filtering
+**Current Features:**
+- Parallel container execution with Docker/Podman support
+- Real-time streaming progress with live tool call tracking
+- MCP tool detection from Claude Code's stream-json output
+- Statistical analysis (confidence intervals, significance testing, effect sizes)
+- Multiple output formats (JSON, CSV, Markdown, HTML, terminal tables)
+- Workspace isolation with copy-based reset strategy
+- Structured logging with tracing (file + console)
 
 ## Build and Test Commands
 
@@ -21,9 +23,9 @@ cargo build                    # Debug build
 cargo build --release          # Release build
 
 # Test
-cargo test                     # Run all tests (41 tests)
+cargo test                     # Run all tests (62+ tests)
 cargo test --lib               # Run library tests only (faster)
-cargo test config              # Run tests matching "config"
+cargo test collector           # Run tests matching "collector"
 cargo test metrics::statistics # Run statistics tests
 
 # Lint and Format
@@ -33,6 +35,8 @@ cargo clippy                   # Run linter
 # Run CLI
 cargo run -- --help
 cargo run -- init              # Generate sample config
+cargo run -- init --with-boarder  # Config with MCP example
+cargo run -- validate          # Validate config and connectivity
 cargo run -- run config.yaml   # Run benchmark
 cargo run -- analyze results/ --format markdown --stats
 cargo run -- compare results/v1 results/v2 --significance
@@ -42,125 +46,104 @@ cargo run -- compare results/v1 results/v2 --significance
 
 ```
 src/
-├── main.rs              # CLI entry point (with Ctrl+C signal handling)
+├── main.rs              # CLI entry point (signal handling, logging init)
 ├── lib.rs               # Library root with module exports
+├── logging.rs           # Tracing setup (file + console logging)
+├── errors.rs            # Custom error types with actionable suggestions
 ├── cli/                 # User interface layer (clap-based)
-│   ├── run.rs           # Execute benchmarks (with cancellation support)
-│   ├── analyze.rs       # Analyze results (--stats, --exclude-outliers, --include-raw)
-│   ├── compare.rs       # Compare scenarios (multi-directory, --significance)
+│   ├── run.rs           # Execute benchmarks (parallel, cancellation)
+│   ├── analyze.rs       # Analyze results (--stats, --exclude-outliers)
+│   ├── compare.rs       # Compare scenarios (--significance)
+│   ├── validate.rs      # Dry-run validation
 │   └── init.rs          # Generate sample configs
 ├── config/              # Configuration management
-│   ├── schema.rs        # Type definitions (BenchmarkConfig, Scenario, McpConfig)
+│   ├── schema.rs        # Type definitions (BenchmarkConfig, Scenario)
 │   └── loader.rs        # YAML parsing & validation
 ├── container/           # Docker/Podman orchestration
+│   ├── client.rs        # DockerClient trait (mockable)
 │   ├── runtime.rs       # Runtime detection & connection
-│   ├── executor.rs      # Container execution with metrics capture
-│   └── image.rs         # Image building (auto-builds if missing)
+│   ├── executor.rs      # Container execution with streaming
+│   ├── image.rs         # Dockerfile generation, CLI builds
+│   └── retry.rs         # Retry logic with exponential backoff
 ├── metrics/             # Data collection & analysis
-│   ├── types.rs         # Data structures (RunMetrics, ScenarioSummary, etc.)
-│   ├── collector.rs     # Claude output parsing (JSON with text fallback, tool calls)
-│   ├── aggregator.rs    # Statistical aggregation (CI, outliers, distributions)
-│   ├── comparison.rs    # Scenario comparison (significance testing, multi-compare)
-│   └── statistics.rs    # Statistical functions (t-test, Cohen's d, percentiles)
-├── progress/            # UI feedback (progress bars via indicatif)
+│   ├── types.rs         # Data structures (RunMetrics, StreamEvent, etc.)
+│   ├── collector.rs     # Claude output parsing (nested tool_use extraction)
+│   ├── aggregator.rs    # Statistical aggregation
+│   ├── comparison.rs    # Scenario comparison
+│   └── statistics.rs    # Statistical functions (t-test, Cohen's d)
+├── progress/            # UI feedback
+│   ├── display.rs       # Progress bar formatting
+│   └── streaming.rs     # Real-time streaming stats tracker
 ├── prompt/              # Prompt template handling
 │   └── template.rs      # Variable substitution ({{scenario_name}}, etc.)
 ├── report/              # Output generation
 │   ├── json.rs          # JSON format
 │   ├── csv.rs           # CSV format
-│   ├── markdown.rs      # Markdown with charts and stats sections
+│   ├── markdown.rs      # Markdown with ASCII charts
 │   ├── html.rs          # HTML with inline SVG charts
 │   ├── charts.rs        # ASCII chart generation
-│   └── terminal.rs      # Terminal tables
+│   └── terminal.rs      # Terminal tables (tabled)
 └── workspace/           # Workspace management
     └── reset.rs         # Reset strategies (git, copy, none)
 
-prompts/                 # Sample prompt templates
-test-repo.tar.gz         # Sample Rust project for benchmarking (extract before use)
-examples/                # Sample YAML configurations
+tests/
+├── integration.rs       # Mock-based integration tests
+└── e2e.rs               # End-to-end CLI tests
 ```
 
 ## Key Patterns
 
-**Error Handling**: Uses `anyhow::Result<T>` with the `Context` trait for adding context to errors. All async functions return `Result<T>`.
+**Error Handling**: Uses `anyhow::Result<T>` with `Context` trait. Custom `BenchError` types provide actionable suggestions.
 
-**Async Runtime**: Uses tokio with `tokio::sync::Semaphore` for parallelism control. Avoid blocking calls in async functions.
+**Async Runtime**: Tokio with `Semaphore` for parallelism control and `CancellationToken` for graceful shutdown.
 
-**Container Abstraction**: `ContainerRuntime` enum abstracts Docker/Podman. Uses `bollard` crate for both via Docker API.
+**Container Abstraction**: `DockerClient` trait enables mocking. `BollardClient` wraps the bollard crate for Docker API.
 
-**Metrics Parsing**: Two-pass strategy - JSON parsing first, regex text parsing fallback. Tool calls are parsed from both formats.
-
-**Statistical Analysis**: Confidence intervals use t-distribution for small samples. Welch's t-test for unequal variances. Cohen's d for effect sizes. IQR method for outlier detection.
-
-**Configuration**: YAML-based with two-tier schema (`BenchmarkConfig` contains `Scenario`s). See `examples/` for sample configs.
-
-**Signal Handling**: Uses `tokio_util::sync::CancellationToken` for graceful Ctrl+C handling. Active containers are tracked and cleaned up on cancellation.
-
-**Workspace Reset**: `WorkspaceManager` supports three strategies: `git` (checkout + clean), `copy` (restore from backup), `none` (persist state).
-
-**Prompt Templates**: `PromptTemplate` supports `{{variable}}` substitution with built-in variables: `scenario_name`, `run_number`, `workspace`.
-
-## Phase 3 Features
-
-### Statistical Analysis
-- Confidence intervals for token usage and cost
-- Welch's t-test for significance testing between scenarios
-- Cohen's d effect size calculation with labels (negligible/small/medium/large)
-- IQR-based outlier detection and filtering
-- Distribution histograms with percentiles
-
-### Enhanced Reports
-- Executive summaries with best performers
-- ASCII charts embedded in Markdown
-- SVG charts in HTML reports
-- Statistical significance tables
-- Tool usage breakdown
-- Raw data appendix (opt-in)
-
-### CLI Enhancements
-```bash
-# Analyze with statistics
-cargo run -- analyze results/ --stats --format markdown
-
-# Exclude outliers from analysis
-cargo run -- analyze results/ --exclude-outliers
-
-# Compare with significance testing
-cargo run -- compare baseline/ comparison/ --significance --confidence 0.95
-
-# Multi-scenario comparison (3+ directories)
-cargo run -- compare results/v1 results/v2 results/v3 --format html
+**MCP Tool Detection**: Claude Code outputs tool_use events nested in assistant messages:
+```json
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__boarder__cut_from_source",...}]}}
 ```
+The collector extracts these from `message.content[]` arrays.
+
+**Streaming Progress**: `StreamingTracker` processes log lines in real-time, tracking tool calls and MCP usage for live progress updates.
+
+**Workspace Isolation**: `WorkspaceManager` with `copy` strategy creates isolated workspace copies per run, ensuring reproducibility.
+
+**Configuration**: YAML-based with scenario definitions. Container builder can be specified for CLI-based builds (respects .dockerignore).
+
+## Testing
+
+Tests are inline using `#[cfg(test)]` blocks. Current count: 62+ tests.
+
+Test coverage:
+- **Collector**: 8 tests (stream-json parsing, nested tool_use, MCP detection)
+- **Statistics**: 10 tests (CI, t-test, Cohen's d, outliers, percentiles)
+- **Streaming**: 4 tests (tool tracking, MCP display, non-JSON handling)
+- **Container**: Mock client tests, retry logic tests
+- **Integration**: 8 tests (mock Docker client lifecycle)
+- **E2E**: 6 tests (CLI commands, validation)
+
+## Important Implementation Details
+
+### Stream-JSON Parsing
+Claude Code's `--output-format stream-json --verbose` outputs JSONL where tool calls are nested:
+```
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"...","name":"Read","input":{...}}]}}
+```
+
+The `StreamEvent` enum and `ContentBlock` type handle this structure. Both `collector.rs` and `streaming.rs` extract tool_use from nested content blocks.
+
+### MCP Configuration
+MCP config is mounted to `/home/claude/.mcp.json` in the container. The entrypoint script conditionally adds `--mcp-config` flag based on whether the config contains actual servers.
+
+### Container Builder
+When `container.builder` is set, uses CLI-based builds (`docker build` or `podman build`) which respect `.dockerignore`. Otherwise uses bollard's API with tar archive.
 
 ## Dependencies
 
 - **CLI**: clap, indicatif, console, tabled
-- **Container**: bollard (Docker API), tar (build context)
-- **Async**: tokio, tokio-util (CancellationToken), futures
+- **Container**: bollard (Docker API), tar
+- **Async**: tokio, tokio-util, futures
 - **Serialization**: serde, serde_json, serde_yaml
-- **Utilities**: anyhow, chrono, regex, uuid
-
-## Testing
-
-Tests are inline in modules using `#[cfg(test)]` blocks. Run `cargo test` before committing - all tests must pass.
-
-Test coverage includes:
-- Statistics: 10 tests (CI, t-test, Cohen's d, outliers, percentile, histogram)
-- Collector: 5 tests (JSON/text parsing, tool calls, cost estimation)
-- Comparison: 4 tests (improvement, regression, significance, multi-compare)
-- Charts: 4 tests (ASCII bar, histogram, comparison)
-- HTML: 2 tests (SVG generation, structure)
-
-## Current Warnings
-
-`src/container/executor.rs` has a warning for `image_builder` field being stored but not directly read (it's used during construction). This is expected behavior.
-
-## Sample Content Setup
-
-Extract the test repository before running benchmarks:
-
-```bash
-tar -xzf test-repo.tar.gz
-```
-
-This creates a `test-repo/` directory with a sample Rust project that has its own git history for workspace reset testing.
+- **Logging**: tracing, tracing-subscriber, tracing-appender
+- **Testing**: mockall, tempfile, tokio-test
