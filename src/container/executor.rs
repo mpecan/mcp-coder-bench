@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn, error};
+use tracing::{debug, error, info, warn};
 
 use super::client::DockerClient;
 use super::image::ImageBuilder;
@@ -82,7 +82,8 @@ impl ContainerExecutor {
                 ImageBuilder::build_with_cli(runtime.name(), &image_tag, &config.container)?;
             } else {
                 let base_scenario = &config.scenarios[0];
-                let context = image_builder.create_build_context(base_scenario, &config.container)?;
+                let context =
+                    image_builder.create_build_context(base_scenario, &config.container)?;
                 client.build_image(&image_tag, context).await?;
             }
 
@@ -136,8 +137,15 @@ impl ContainerExecutor {
         cancel_token: CancellationToken,
         workspace_path: Option<&std::path::Path>,
     ) -> Result<ContainerOutput> {
-        self.run_with_progress(scenario, run_id, run_number, cancel_token, workspace_path, None)
-            .await
+        self.run_with_progress(
+            scenario,
+            run_id,
+            run_number,
+            cancel_token,
+            workspace_path,
+            None,
+        )
+        .await
     }
 
     /// Run a benchmark container with streaming progress updates
@@ -201,8 +209,12 @@ impl ContainerExecutor {
             "Using workspace"
         );
 
-        let container_config =
-            self.create_container_config(scenario, &cmd, Some(&mcp_config_path), &effective_workspace)?;
+        let container_config = self.create_container_config(
+            scenario,
+            &cmd,
+            Some(&mcp_config_path),
+            &effective_workspace,
+        )?;
 
         debug!(
             image = ?container_config.image,
@@ -219,7 +231,12 @@ impl ContainerExecutor {
             Ok(id) => id,
             Err(e) => {
                 error!(error = ?e, "Container creation failed");
-                return Err(e).with_context(|| format!("Failed to create container (workspace: {:?})", effective_workspace));
+                return Err(e).with_context(|| {
+                    format!(
+                        "Failed to create container (workspace: {:?})",
+                        effective_workspace
+                    )
+                });
             }
         };
 
@@ -336,7 +353,11 @@ impl ContainerExecutor {
         let _ = tokio::fs::remove_file(&mcp_config_path).await;
 
         let wall_time = start_time.elapsed().as_secs_f64();
-        info!(wall_time_seconds = wall_time, exit_code = exit_code, "Run complete");
+        info!(
+            wall_time_seconds = wall_time,
+            exit_code = exit_code,
+            "Run complete"
+        );
 
         Ok(ContainerOutput {
             raw_output: logs,
@@ -391,13 +412,8 @@ impl ContainerExecutor {
         workspace: &std::path::Path,
     ) -> Result<Config<String>> {
         // Resolve workspace path
-        let workspace_path =
-            std::fs::canonicalize(workspace).with_context(|| {
-                format!(
-                    "Failed to resolve workspace path: {:?}",
-                    workspace
-                )
-            })?;
+        let workspace_path = std::fs::canonicalize(workspace)
+            .with_context(|| format!("Failed to resolve workspace path: {:?}", workspace))?;
 
         // Build environment variables
         // Use stream-json format to capture individual tool calls (including MCP tools)

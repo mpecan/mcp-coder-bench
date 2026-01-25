@@ -29,7 +29,10 @@ struct WorkItem {
 /// Execute the benchmark run command
 pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<()> {
     // Check for API key first
-    if std::env::var("ANTHROPIC_API_KEY").unwrap_or_default().is_empty() {
+    if std::env::var("ANTHROPIC_API_KEY")
+        .unwrap_or_default()
+        .is_empty()
+    {
         anyhow::bail!(
             "ANTHROPIC_API_KEY not set.\n\n\
             The API key is required to run benchmarks.\n\
@@ -102,7 +105,8 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
     println!();
 
     // Create executor
-    let executor = ContainerExecutor::new_with_options(runtime, &config, args.rebuild_image).await?;
+    let executor =
+        ContainerExecutor::new_with_options(runtime, &config, args.rebuild_image).await?;
     let executor = Arc::new(executor);
 
     // Create workspace manager for resetting between runs

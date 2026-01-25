@@ -82,8 +82,13 @@ impl ImageBuilder {
             .map(|p| build_context.join(p))
             .unwrap_or_else(|| build_context.join("Dockerfile"));
 
-        let user_dockerfile = std::fs::read_to_string(&user_dockerfile_path)
-            .with_context(|| format!("Failed to read builder Dockerfile: {:?}", user_dockerfile_path))?;
+        let user_dockerfile =
+            std::fs::read_to_string(&user_dockerfile_path).with_context(|| {
+                format!(
+                    "Failed to read builder Dockerfile: {:?}",
+                    user_dockerfile_path
+                )
+            })?;
 
         // Generate combined Dockerfile
         let combined = Self::generate_combined_dockerfile_static(
@@ -114,8 +119,10 @@ impl ImageBuilder {
         let output = Command::new(runtime)
             .args([
                 "build",
-                "-f", &temp_dockerfile.to_string_lossy(),
-                "-t", image_tag,
+                "-f",
+                &temp_dockerfile.to_string_lossy(),
+                "-t",
+                image_tag,
                 &build_context.to_string_lossy(),
             ])
             .output()
@@ -145,13 +152,18 @@ impl ImageBuilder {
         std::fs::write(&temp_dockerfile, &dockerfile)?;
         std::fs::write(&script_path, ENTRYPOINT_SCRIPT)?;
 
-        info!(image_tag = image_tag, "Building default image with {} CLI", runtime);
+        info!(
+            image_tag = image_tag,
+            "Building default image with {} CLI", runtime
+        );
 
         let output = Command::new(runtime)
             .args([
                 "build",
-                "-f", &temp_dockerfile.to_string_lossy(),
-                "-t", image_tag,
+                "-f",
+                &temp_dockerfile.to_string_lossy(),
+                "-t",
+                image_tag,
                 &temp_dir.to_string_lossy(),
             ])
             .output()
@@ -185,8 +197,7 @@ impl ImageBuilder {
         } else if user_dockerfile.to_lowercase().contains(" as ") {
             combined.push_str(user_dockerfile);
             combined.push_str("\n\n");
-            Self::extract_last_stage_name(user_dockerfile)
-                .unwrap_or_else(|| "builder".to_string())
+            Self::extract_last_stage_name(user_dockerfile).unwrap_or_else(|| "builder".to_string())
         } else {
             let modified = Self::add_stage_name_to_dockerfile(user_dockerfile, "mcp-builder");
             combined.push_str(&modified);
@@ -194,7 +205,10 @@ impl ImageBuilder {
             "mcp-builder".to_string()
         };
 
-        combined.push_str(&Self::generate_runtime_dockerfile_with_copies(&builder_stage, artifacts));
+        combined.push_str(&Self::generate_runtime_dockerfile_with_copies(
+            &builder_stage,
+            artifacts,
+        ));
 
         Ok(combined)
     }
@@ -232,8 +246,13 @@ impl ImageBuilder {
             .map(|p| build_context.join(p))
             .unwrap_or_else(|| build_context.join("Dockerfile"));
 
-        let user_dockerfile = std::fs::read_to_string(&user_dockerfile_path)
-            .with_context(|| format!("Failed to read builder Dockerfile: {:?}", user_dockerfile_path))?;
+        let user_dockerfile =
+            std::fs::read_to_string(&user_dockerfile_path).with_context(|| {
+                format!(
+                    "Failed to read builder Dockerfile: {:?}",
+                    user_dockerfile_path
+                )
+            })?;
 
         // Generate combined Dockerfile
         let combined_dockerfile = self.generate_combined_dockerfile(
@@ -289,7 +308,10 @@ impl ImageBuilder {
         };
 
         // Add our runtime stage with artifact copies
-        combined.push_str(&Self::generate_runtime_dockerfile_with_copies(&builder_stage, artifacts));
+        combined.push_str(&Self::generate_runtime_dockerfile_with_copies(
+            &builder_stage,
+            artifacts,
+        ));
 
         Ok(combined)
     }
@@ -474,14 +496,14 @@ ENTRYPOINT ["/usr/local/bin/claude-bench"]
 
     /// Directories to exclude from build context
     const EXCLUDED_DIRS: &'static [&'static str] = &[
-        "target",           // Rust build artifacts
-        "node_modules",     // Node.js dependencies
-        "results",          // Benchmark results
-        "dist",             // Build output
-        "build",            // Build output
-        "__pycache__",      // Python cache
-        ".venv",            // Python virtual env
-        "venv",             // Python virtual env
+        "target",       // Rust build artifacts
+        "node_modules", // Node.js dependencies
+        "results",      // Benchmark results
+        "dist",         // Build output
+        "build",        // Build output
+        "__pycache__",  // Python cache
+        ".venv",        // Python virtual env
+        "venv",         // Python virtual env
     ];
 
     /// Recursively add directory contents to tar archive

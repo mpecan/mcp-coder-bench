@@ -222,7 +222,10 @@ async fn test_e2e_runtime_and_build_context() {
 
     println!("Using runtime: {}", runtime.name());
 
-    let client = runtime.connect().await.expect("Failed to connect to runtime");
+    let client = runtime
+        .connect()
+        .await
+        .expect("Failed to connect to runtime");
 
     // Verify we can ping the runtime
     client.ping().await.expect("Failed to ping runtime");

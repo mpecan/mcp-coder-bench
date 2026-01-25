@@ -229,6 +229,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn test_streaming_stats_format_summary() {
         let mut stats = StreamingStats::default();
         stats.event_count = 10;
@@ -243,11 +244,13 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn test_streaming_stats_mcp_display() {
         let mut stats = StreamingStats::default();
         stats.event_count = 5;
         stats.tool_calls.insert("Read".to_string(), 2);
-        stats.tool_calls
+        stats
+            .tool_calls
             .insert("mcp__boarder__get_context".to_string(), 1);
         stats
             .mcp_tool_calls

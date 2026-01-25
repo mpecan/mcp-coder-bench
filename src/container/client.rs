@@ -2,13 +2,13 @@
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use bollard::Docker;
 use bollard::auth::DockerCredentials;
 use bollard::container::{
     Config, CreateContainerOptions, LogOutput, LogsOptions, RemoveContainerOptions,
     StartContainerOptions, WaitContainerOptions,
 };
 use bollard::image::BuildImageOptions;
-use bollard::Docker;
 use futures::StreamExt;
 use std::collections::HashMap;
 

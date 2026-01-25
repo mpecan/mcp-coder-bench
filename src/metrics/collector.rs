@@ -30,7 +30,12 @@ impl MetricsCollector {
 
         // Try to parse as single JSON object (legacy format)
         if let Ok(output) = Self::parse_json_output(raw_output) {
-            return Ok(Self::from_claude_output(output, scenario, run_number, Vec::new()));
+            return Ok(Self::from_claude_output(
+                output,
+                scenario,
+                run_number,
+                Vec::new(),
+            ));
         }
 
         // Fall back to regex parsing for text output
@@ -555,7 +560,11 @@ mod tests {
         let (tool_calls, mcp_tool_calls) = MetricsCollector::parse_tool_calls_from_text(text);
 
         // Should find MCP tools
-        assert!(mcp_tool_calls.iter().any(|t| t.name.starts_with("mcp__boarder__")));
+        assert!(
+            mcp_tool_calls
+                .iter()
+                .any(|t| t.name.starts_with("mcp__boarder__"))
+        );
         // All tools should include both regular and MCP tools
         assert!(tool_calls.len() >= mcp_tool_calls.len());
     }
@@ -569,8 +578,7 @@ mod tests {
 {"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_03","name":"Edit","input":{"file_path":"/workspace/file.rs"}}]}}
 {"type":"result","usage":{"input_tokens":1000,"output_tokens":500},"total_cost_usd":0.05,"is_error":false}"#;
 
-        let metrics =
-            MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+        let metrics = MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
 
         // Should have parsed tool calls from nested content blocks
         assert!(metrics.tool_calls.iter().any(|t| t.name == "Read"));
@@ -578,10 +586,12 @@ mod tests {
 
         // Should have detected MCP usage
         assert!(metrics.mcp_used);
-        assert!(metrics
-            .mcp_tool_calls
-            .iter()
-            .any(|t| t.name == "mcp__boarder__get_context"));
+        assert!(
+            metrics
+                .mcp_tool_calls
+                .iter()
+                .any(|t| t.name == "mcp__boarder__get_context")
+        );
 
         // Should have correct token counts
         assert_eq!(metrics.tokens.input_tokens, 1000);
@@ -596,18 +606,25 @@ mod tests {
 {"type":"assistant","message":{"model":"claude-sonnet-4-5-20250929","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_019dW","name":"mcp__boarder__cut_from_source","input":{"file_path":"/workspace/src/app.js","start_line":1,"end_line":100}}],"usage":{"input_tokens":4,"output_tokens":32}}}
 {"type":"result","session_id":"test","usage":{"input_tokens":100,"output_tokens":200,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000},"total_cost_usd":0.123,"is_error":false}"#;
 
-        let metrics =
-            MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+        let metrics = MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
 
         // Should have parsed tool calls
         assert_eq!(metrics.tool_calls.len(), 2);
         assert!(metrics.tool_calls.iter().any(|t| t.name == "Read"));
-        assert!(metrics.tool_calls.iter().any(|t| t.name == "mcp__boarder__cut_from_source"));
+        assert!(
+            metrics
+                .tool_calls
+                .iter()
+                .any(|t| t.name == "mcp__boarder__cut_from_source")
+        );
 
         // Should have detected MCP usage
         assert!(metrics.mcp_used);
         assert_eq!(metrics.mcp_tool_calls.len(), 1);
-        assert_eq!(metrics.mcp_tool_calls[0].name, "mcp__boarder__cut_from_source");
+        assert_eq!(
+            metrics.mcp_tool_calls[0].name,
+            "mcp__boarder__cut_from_source"
+        );
 
         // Should have correct token counts from result event
         assert_eq!(metrics.tokens.input_tokens, 100);

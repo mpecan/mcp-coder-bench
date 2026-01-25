@@ -12,9 +12,11 @@ async fn main() -> Result<()> {
 
     // Determine log directory based on command
     let log_dir = match &cli.command {
-        Commands::Run(args) => {
-            Some(args.output.clone().unwrap_or_else(|| PathBuf::from("results")))
-        }
+        Commands::Run(args) => Some(
+            args.output
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("results")),
+        ),
         _ => None,
     };
 

@@ -177,11 +177,7 @@ pub fn print_summary(metrics: &[RunMetrics]) -> Result<()> {
                 println!("    {} {} ({}x)", style("•").dim(), name, count);
             }
         } else {
-            println!(
-                "  {} {}",
-                style("MCP Used:").dim(),
-                style("No").yellow()
-            );
+            println!("  {} {}", style("MCP Used:").dim(), style("No").yellow());
         }
 
         println!();
