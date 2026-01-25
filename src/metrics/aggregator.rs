@@ -90,6 +90,9 @@ impl Aggregator {
         // Aggregate tool usage
         let tool_usage = Self::aggregate_tool_usage(runs);
 
+        // Aggregate MCP tool usage
+        let (mcp_tool_usage, mcp_used_count) = Self::aggregate_mcp_tool_usage(runs);
+
         // Calculate advanced statistics if requested
         let (ci_tokens, ci_cost, outlier_runs, token_distribution) =
             if include_stats && runs.len() >= 2 {
@@ -121,6 +124,8 @@ impl Aggregator {
             stddev_cost_usd,
             success_rate: success_count as f64 / n,
             tool_usage,
+            mcp_tool_usage,
+            mcp_used_count,
             ci_tokens,
             ci_cost,
             outlier_runs,
@@ -148,6 +153,33 @@ impl Aggregator {
 
         tools
     }
+
+    /// Aggregate MCP tool usage across runs
+    /// Returns (mcp_tool_usage, mcp_used_count)
+    fn aggregate_mcp_tool_usage(runs: &[&RunMetrics]) -> (Vec<ToolCall>, usize) {
+        let mut usage: HashMap<String, u32> = HashMap::new();
+        let mut mcp_used_count = 0;
+
+        for run in runs {
+            if run.mcp_used {
+                mcp_used_count += 1;
+            }
+
+            for tool in &run.mcp_tool_calls {
+                *usage.entry(tool.name.clone()).or_default() += tool.count;
+            }
+        }
+
+        let mut tools: Vec<ToolCall> = usage
+            .into_iter()
+            .map(|(name, count)| ToolCall { name, count })
+            .collect();
+
+        // Sort by usage count descending
+        tools.sort_by(|a, b| b.count.cmp(&a.count));
+
+        (tools, mcp_used_count)
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +199,8 @@ mod tests {
             cost_usd: cost,
             wall_time_seconds: 30.0,
             tool_calls: Vec::new(),
+            mcp_tool_calls: Vec::new(),
+            mcp_used: false,
             success: true,
             error: None,
         }

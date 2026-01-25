@@ -2,32 +2,199 @@
 
 use anyhow::{Context, Result};
 use regex::Regex;
+use tracing::debug;
 
 use std::collections::HashMap;
 
-use super::types::{ClaudeCodeOutput, ExtendedRunMetrics, RunMetrics, TokenMetrics, ToolCall};
+use super::types::{
+    ClaudeCodeOutput, ContentBlock, ExtendedRunMetrics, ResultEvent, RunMetrics, StreamEvent,
+    TokenMetrics, ToolCall, ToolUseEvent,
+};
 use crate::config::Scenario;
 
 /// Collector for parsing Claude Code output
 pub struct MetricsCollector;
 
 impl MetricsCollector {
-    /// Parse Claude Code JSON output into metrics
+    /// Parse Claude Code output into metrics
+    /// Supports both stream-json (JSONL) and single JSON formats
     pub fn parse_output(
         raw_output: &str,
         scenario: &Scenario,
         run_number: u32,
     ) -> Result<RunMetrics> {
-        // Try to parse as JSON
+        // Try to parse as stream-json (JSONL) first - this is the new format
+        if let Ok(metrics) = Self::parse_stream_json(raw_output, scenario, run_number) {
+            return Ok(metrics);
+        }
+
+        // Try to parse as single JSON object (legacy format)
         if let Ok(output) = Self::parse_json_output(raw_output) {
-            return Ok(Self::from_claude_output(output, scenario, run_number));
+            return Ok(Self::from_claude_output(output, scenario, run_number, Vec::new()));
         }
 
         // Fall back to regex parsing for text output
         Self::parse_text_output(raw_output, scenario, run_number)
     }
 
-    /// Parse JSON formatted output
+    /// Parse stream-json (JSONL) formatted output
+    /// Each line is a separate JSON event with a "type" field
+    fn parse_stream_json(
+        raw_output: &str,
+        scenario: &Scenario,
+        run_number: u32,
+    ) -> Result<RunMetrics> {
+        let mut tool_use_events: Vec<ToolUseEvent> = Vec::new();
+        let mut result_event: Option<ResultEvent> = None;
+        let mut has_stream_events = false;
+
+        for line in raw_output.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('{') {
+                continue;
+            }
+
+            // Try to parse as a stream event
+            if let Ok(event) = serde_json::from_str::<StreamEvent>(trimmed) {
+                has_stream_events = true;
+                match event {
+                    StreamEvent::ToolUse(tool_use) => {
+                        // Top-level tool_use event (for compatibility)
+                        debug!(tool_name = %tool_use.name, "Captured top-level tool_use event");
+                        tool_use_events.push(tool_use);
+                    }
+                    StreamEvent::Assistant(assistant) => {
+                        // Extract tool_use from nested content blocks
+                        if let Some(message) = assistant.message {
+                            for content in message.content {
+                                if let ContentBlock::ToolUse { name, input, .. } = content {
+                                    debug!(tool_name = %name, "Captured tool_use from assistant content");
+                                    tool_use_events.push(ToolUseEvent { name, input });
+                                }
+                            }
+                        }
+                    }
+                    StreamEvent::Result(result) => {
+                        debug!("Captured result event");
+                        result_event = Some(result);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // If we didn't find any stream events, this isn't stream-json format
+        if !has_stream_events {
+            anyhow::bail!("No stream events found");
+        }
+
+        // Extract the result event (required for metrics)
+        let result = result_event.context("No result event found in stream-json output")?;
+
+        // Convert to RunMetrics
+        Ok(Self::from_result_event(
+            result,
+            scenario,
+            run_number,
+            tool_use_events,
+        ))
+    }
+
+    /// Convert a ResultEvent and tool_use events to RunMetrics
+    fn from_result_event(
+        result: ResultEvent,
+        scenario: &Scenario,
+        run_number: u32,
+        tool_use_events: Vec<ToolUseEvent>,
+    ) -> RunMetrics {
+        let usage = result.usage.unwrap_or_default();
+
+        let tokens = TokenMetrics {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_creation_tokens: usage.cache_creation_input_tokens,
+            cache_read_tokens: usage.cache_read_input_tokens,
+        };
+
+        // Get cost from result (try both fields)
+        let cost_usd = result
+            .total_cost_usd
+            .or_else(|| result.cost.as_ref().map(|c| c.total_usd))
+            .unwrap_or_else(|| Self::estimate_cost(&tokens));
+
+        let wall_time_seconds = result
+            .total_duration_ms
+            .map(|ms| ms as f64 / 1000.0)
+            .unwrap_or(0.0);
+
+        // Aggregate tool calls from stream events
+        let (tool_calls, mcp_tool_calls) = Self::aggregate_tool_use_events(&tool_use_events);
+        let mcp_used = !mcp_tool_calls.is_empty();
+
+        debug!(
+            total_tools = tool_calls.len(),
+            mcp_tools = mcp_tool_calls.len(),
+            mcp_used = mcp_used,
+            "Aggregated tool calls"
+        );
+
+        RunMetrics {
+            scenario: scenario.name.clone(),
+            run_number,
+            tokens,
+            cost_usd,
+            wall_time_seconds,
+            tool_calls,
+            mcp_tool_calls,
+            mcp_used,
+            success: !result.is_error,
+            error: if result.is_error {
+                Some("Task failed".to_string())
+            } else {
+                None
+            },
+        }
+    }
+
+    /// Aggregate tool_use events into tool call counts
+    /// Returns (all_tool_calls, mcp_tool_calls)
+    fn aggregate_tool_use_events(events: &[ToolUseEvent]) -> (Vec<ToolCall>, Vec<ToolCall>) {
+        let mut all_counts: HashMap<String, u32> = HashMap::new();
+        let mut mcp_counts: HashMap<String, u32> = HashMap::new();
+
+        for event in events {
+            if event.name.is_empty() {
+                continue;
+            }
+
+            *all_counts.entry(event.name.clone()).or_insert(0) += 1;
+
+            // MCP tools start with "mcp__"
+            if event.name.starts_with("mcp__") {
+                *mcp_counts.entry(event.name.clone()).or_insert(0) += 1;
+            }
+        }
+
+        let all_tool_calls = Self::counts_to_sorted_vec(all_counts);
+        let mcp_tool_calls = Self::counts_to_sorted_vec(mcp_counts);
+
+        (all_tool_calls, mcp_tool_calls)
+    }
+
+    /// Convert a HashMap of counts to a sorted Vec<ToolCall>
+    fn counts_to_sorted_vec(counts: HashMap<String, u32>) -> Vec<ToolCall> {
+        let mut tool_calls: Vec<ToolCall> = counts
+            .into_iter()
+            .map(|(name, count)| ToolCall { name, count })
+            .collect();
+
+        // Sort by count descending, then by name
+        tool_calls.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+        tool_calls
+    }
+
+    /// Parse single JSON formatted output (legacy format)
     fn parse_json_output(raw_output: &str) -> Result<ClaudeCodeOutput> {
         // Claude Code may output multiple JSON objects, find the final summary
         let lines: Vec<&str> = raw_output.lines().collect();
@@ -48,15 +215,26 @@ impl MetricsCollector {
         serde_json::from_str(raw_output).context("Failed to parse JSON output")
     }
 
-    /// Convert Claude output to RunMetrics
+    /// Convert Claude output to RunMetrics (legacy format)
     fn from_claude_output(
         output: ClaudeCodeOutput,
         scenario: &Scenario,
         run_number: u32,
+        tool_use_events: Vec<ToolUseEvent>,
     ) -> RunMetrics {
-        // Parse tool calls first while output is still borrowed
-        let tool_calls = Self::parse_tool_calls(&output);
+        // Parse tool calls from both the output and any stream events
+        let (mut tool_calls, mcp_tool_calls) = if !tool_use_events.is_empty() {
+            Self::aggregate_tool_use_events(&tool_use_events)
+        } else {
+            (Self::parse_tool_calls(&output), Vec::new())
+        };
 
+        // If we got tool calls from the output, merge them
+        if tool_use_events.is_empty() {
+            tool_calls = Self::parse_tool_calls(&output);
+        }
+
+        let mcp_used = !mcp_tool_calls.is_empty();
         let usage = output.usage.unwrap_or_default();
 
         let tokens = TokenMetrics {
@@ -84,6 +262,8 @@ impl MetricsCollector {
             cost_usd,
             wall_time_seconds,
             tool_calls,
+            mcp_tool_calls,
+            mcp_used,
             success: !output.is_error,
             error: if output.is_error {
                 Some("Task failed".to_string())
@@ -93,7 +273,7 @@ impl MetricsCollector {
         }
     }
 
-    /// Parse tool calls from Claude Code output
+    /// Parse tool calls from Claude Code output (legacy format)
     fn parse_tool_calls(output: &ClaudeCodeOutput) -> Vec<ToolCall> {
         // Try to get tool calls from either field
         let raw_calls = output.tool_calls.as_ref().or(output.tools_used.as_ref());
@@ -108,16 +288,7 @@ impl MetricsCollector {
             *tool_counts.entry(call.name.clone()).or_insert(0) += call.count;
         }
 
-        // Convert to sorted Vec<ToolCall>
-        let mut tool_calls: Vec<ToolCall> = tool_counts
-            .into_iter()
-            .map(|(name, count)| ToolCall { name, count })
-            .collect();
-
-        // Sort by count descending, then by name
-        tool_calls.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
-
-        tool_calls
+        Self::counts_to_sorted_vec(tool_counts)
     }
 
     /// Parse text output using regex patterns
@@ -192,7 +363,8 @@ impl MetricsCollector {
         }
 
         // Parse tool calls from text output
-        let tool_calls = Self::parse_tool_calls_from_text(raw_output);
+        let (tool_calls, mcp_tool_calls) = Self::parse_tool_calls_from_text(raw_output);
+        let mcp_used = !mcp_tool_calls.is_empty();
 
         Ok(RunMetrics {
             scenario: scenario.name.clone(),
@@ -201,6 +373,8 @@ impl MetricsCollector {
             cost_usd,
             wall_time_seconds,
             tool_calls,
+            mcp_tool_calls,
+            mcp_used,
             success,
             error: if success {
                 None
@@ -229,8 +403,10 @@ impl MetricsCollector {
     }
 
     /// Parse tool calls from text output using regex patterns
-    fn parse_tool_calls_from_text(raw_output: &str) -> Vec<ToolCall> {
-        let mut tool_counts: HashMap<String, u32> = HashMap::new();
+    /// Returns (all_tool_calls, mcp_tool_calls)
+    fn parse_tool_calls_from_text(raw_output: &str) -> (Vec<ToolCall>, Vec<ToolCall>) {
+        let mut all_counts: HashMap<String, u32> = HashMap::new();
+        let mut mcp_counts: HashMap<String, u32> = HashMap::new();
 
         // Pattern 1: "Tool: ToolName" or "tool: tool_name"
         let tool_pattern =
@@ -238,7 +414,11 @@ impl MetricsCollector {
         if let Some(re) = tool_pattern {
             for cap in re.captures_iter(raw_output) {
                 if let Some(name) = cap.get(1) {
-                    *tool_counts.entry(name.as_str().to_string()).or_insert(0) += 1;
+                    let tool_name = name.as_str().to_string();
+                    *all_counts.entry(tool_name.clone()).or_insert(0) += 1;
+                    if tool_name.starts_with("mcp__") {
+                        *mcp_counts.entry(tool_name).or_insert(0) += 1;
+                    }
                 }
             }
         }
@@ -251,21 +431,28 @@ impl MetricsCollector {
         if let Some(re) = fn_pattern {
             for cap in re.captures_iter(raw_output) {
                 if let Some(name) = cap.get(1) {
-                    *tool_counts.entry(name.as_str().to_string()).or_insert(0) += 1;
+                    *all_counts.entry(name.as_str().to_string()).or_insert(0) += 1;
+                    // Standard Claude tools don't start with mcp__
                 }
             }
         }
 
-        // Convert to sorted Vec<ToolCall>
-        let mut tool_calls: Vec<ToolCall> = tool_counts
-            .into_iter()
-            .map(|(name, count)| ToolCall { name, count })
-            .collect();
+        // Pattern 3: MCP tool calls like "mcp__boarder__get_context"
+        let mcp_pattern = Regex::new(r"\b(mcp__[a-zA-Z0-9_]+)").ok();
+        if let Some(re) = mcp_pattern {
+            for cap in re.captures_iter(raw_output) {
+                if let Some(name) = cap.get(1) {
+                    let tool_name = name.as_str().to_string();
+                    *all_counts.entry(tool_name.clone()).or_insert(0) += 1;
+                    *mcp_counts.entry(tool_name).or_insert(0) += 1;
+                }
+            }
+        }
 
-        // Sort by count descending, then by name
-        tool_calls.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        let all_tool_calls = Self::counts_to_sorted_vec(all_counts);
+        let mcp_tool_calls = Self::counts_to_sorted_vec(mcp_counts);
 
-        tool_calls
+        (all_tool_calls, mcp_tool_calls)
     }
 
     /// Parse output and return extended metrics with raw output
@@ -352,11 +539,81 @@ mod tests {
     #[test]
     fn test_parse_tool_calls_from_text() {
         let text = "Using: Read\nTool: Edit\nRead(file.rs)\nRead(other.rs)\nBash(ls)";
-        let tool_calls = MetricsCollector::parse_tool_calls_from_text(text);
+        let (tool_calls, mcp_tool_calls) = MetricsCollector::parse_tool_calls_from_text(text);
 
         // Should find Read (3 times), Edit (1 time), Bash (1 time)
         assert!(tool_calls.iter().any(|t| t.name == "Read" && t.count >= 2));
         assert!(tool_calls.iter().any(|t| t.name == "Edit"));
         assert!(tool_calls.iter().any(|t| t.name == "Bash"));
+        // No MCP tools in this text
+        assert!(mcp_tool_calls.is_empty());
+    }
+
+    #[test]
+    fn test_parse_mcp_tool_calls() {
+        let text = "Tool: mcp__boarder__get_context\nUsing: Read\nmcp__boarder__analyze called";
+        let (tool_calls, mcp_tool_calls) = MetricsCollector::parse_tool_calls_from_text(text);
+
+        // Should find MCP tools
+        assert!(mcp_tool_calls.iter().any(|t| t.name.starts_with("mcp__boarder__")));
+        // All tools should include both regular and MCP tools
+        assert!(tool_calls.len() >= mcp_tool_calls.len());
+    }
+
+    #[test]
+    fn test_parse_stream_json() {
+        // Test the actual Claude Code output format with nested assistant content blocks
+        let stream_json = r#"{"type":"system","subtype":"init","session_id":"test-session","tools":["Read","Edit","mcp__boarder__get_context"]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/workspace/file.rs"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_02","name":"mcp__boarder__get_context","input":{}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_03","name":"Edit","input":{"file_path":"/workspace/file.rs"}}]}}
+{"type":"result","usage":{"input_tokens":1000,"output_tokens":500},"total_cost_usd":0.05,"is_error":false}"#;
+
+        let metrics =
+            MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+
+        // Should have parsed tool calls from nested content blocks
+        assert!(metrics.tool_calls.iter().any(|t| t.name == "Read"));
+        assert!(metrics.tool_calls.iter().any(|t| t.name == "Edit"));
+
+        // Should have detected MCP usage
+        assert!(metrics.mcp_used);
+        assert!(metrics
+            .mcp_tool_calls
+            .iter()
+            .any(|t| t.name == "mcp__boarder__get_context"));
+
+        // Should have correct token counts
+        assert_eq!(metrics.tokens.input_tokens, 1000);
+        assert_eq!(metrics.tokens.output_tokens, 500);
+    }
+
+    #[test]
+    fn test_parse_stream_json_real_format() {
+        // Test with a more realistic format matching actual Claude Code output
+        let stream_json = r#"{"type":"system","subtype":"init","cwd":"/workspace","session_id":"test","tools":["Read","Edit","mcp__boarder__cut_from_source"]}
+{"type":"assistant","message":{"model":"claude-sonnet-4-5-20250929","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01MTd","name":"Read","input":{"file_path":"/workspace/src/app.js"}}],"usage":{"input_tokens":1,"output_tokens":8}}}
+{"type":"assistant","message":{"model":"claude-sonnet-4-5-20250929","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_019dW","name":"mcp__boarder__cut_from_source","input":{"file_path":"/workspace/src/app.js","start_line":1,"end_line":100}}],"usage":{"input_tokens":4,"output_tokens":32}}}
+{"type":"result","session_id":"test","usage":{"input_tokens":100,"output_tokens":200,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000},"total_cost_usd":0.123,"is_error":false}"#;
+
+        let metrics =
+            MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+
+        // Should have parsed tool calls
+        assert_eq!(metrics.tool_calls.len(), 2);
+        assert!(metrics.tool_calls.iter().any(|t| t.name == "Read"));
+        assert!(metrics.tool_calls.iter().any(|t| t.name == "mcp__boarder__cut_from_source"));
+
+        // Should have detected MCP usage
+        assert!(metrics.mcp_used);
+        assert_eq!(metrics.mcp_tool_calls.len(), 1);
+        assert_eq!(metrics.mcp_tool_calls[0].name, "mcp__boarder__cut_from_source");
+
+        // Should have correct token counts from result event
+        assert_eq!(metrics.tokens.input_tokens, 100);
+        assert_eq!(metrics.tokens.output_tokens, 200);
+        assert_eq!(metrics.tokens.cache_creation_tokens, 50);
+        assert_eq!(metrics.tokens.cache_read_tokens, 1000);
+        assert!((metrics.cost_usd - 0.123).abs() < 0.001);
     }
 }

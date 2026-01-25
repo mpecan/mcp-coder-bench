@@ -2,24 +2,41 @@
 
 use anyhow::{Context, Result};
 use console::style;
-use indicatif::MultiProgress;
+use indicatif::{MultiProgress, ProgressBar};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn};
 
 use crate::config::{BenchmarkConfig, Scenario};
 use crate::container::{ContainerExecutor, ContainerRuntime};
 use crate::metrics::{MetricsCollector, RunMetrics};
 use crate::progress::ProgressDisplay;
 use crate::report;
-use crate::workspace::{ResetStrategy, WorkspaceManager};
+use crate::workspace::{IsolatedWorkspace, ResetStrategy, WorkspaceManager};
 
 use super::RunArgs;
 
+/// A work item for the worker pool
+struct WorkItem {
+    scenario: Scenario,
+    run_number: u32,
+    scenario_progress: ProgressBar,
+}
+
 /// Execute the benchmark run command
 pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<()> {
+    // Check for API key first
+    if std::env::var("ANTHROPIC_API_KEY").unwrap_or_default().is_empty() {
+        anyhow::bail!(
+            "ANTHROPIC_API_KEY not set.\n\n\
+            The API key is required to run benchmarks.\n\
+            Set it with: export ANTHROPIC_API_KEY=sk-ant-..."
+        );
+    }
+
     // Load configuration
     let config = BenchmarkConfig::load(&args.config)
         .with_context(|| format!("Failed to load config from {:?}", args.config))?;
@@ -63,9 +80,9 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
             .join(", ")
     );
 
-    // Determine number of runs
+    // Determine number of runs and parallelism (CLI overrides config)
     let runs_per_scenario = args.runs.unwrap_or(config.execution.runs_per_scenario);
-    let parallelism = args.parallelism.min(config.execution.parallelism);
+    let parallelism = args.parallelism.unwrap_or(config.execution.parallelism);
 
     println!(
         "{} {} runs per scenario, {} parallel",
@@ -85,13 +102,14 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
     println!();
 
     // Create executor
-    let executor = ContainerExecutor::new(runtime, &config).await?;
+    let executor = ContainerExecutor::new_with_options(runtime, &config, args.rebuild_image).await?;
     let executor = Arc::new(executor);
 
     // Create workspace manager for resetting between runs
+    // Note: WorkspaceManager is stateless for create_isolated_workspace, no mutex needed
     let reset_strategy = ResetStrategy::from_str(&config.task.reset_strategy).unwrap();
     let workspace_manager = WorkspaceManager::new(&config.task.workspace, reset_strategy).await?;
-    let workspace_manager = Arc::new(Mutex::new(workspace_manager));
+    let workspace_manager = Arc::new(workspace_manager);
 
     // Create progress display
     let multi_progress = MultiProgress::new();
@@ -101,94 +119,148 @@ pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<(
     let total_runs = scenarios.len() * runs_per_scenario;
     let overall_progress = progress_display.create_overall_progress(total_runs as u64);
 
-    // Semaphore for parallelism control
-    let semaphore = Arc::new(Semaphore::new(parallelism));
-
-    // Collect all run tasks
-    let mut all_metrics: Vec<RunMetrics> = Vec::new();
-    let mut cancelled = false;
-
+    // Build list of all work items
+    let mut work_items: Vec<WorkItem> = Vec::new();
     for scenario in &scenarios {
-        // Check if cancelled before starting new scenario
-        if cancel_token.is_cancelled() {
-            cancelled = true;
-            break;
-        }
-
         let scenario_progress =
             progress_display.create_scenario_progress(&scenario.name, runs_per_scenario as u64);
-
-        let mut handles = Vec::new();
-
         for run_number in 1..=runs_per_scenario {
-            let permit = semaphore.clone().acquire_owned().await?;
-            let executor = executor.clone();
-            let scenario = (*scenario).clone();
-            let output_dir = output_dir.clone();
-            let overall_pb = overall_progress.clone();
-            let scenario_pb = scenario_progress.clone();
-            let verbose = args.verbose;
-            let cancel_token = cancel_token.clone();
-            let workspace_manager = workspace_manager.clone();
+            work_items.push(WorkItem {
+                scenario: (*scenario).clone(),
+                run_number: run_number as u32,
+                scenario_progress: scenario_progress.clone(),
+            });
+        }
+    }
 
-            let handle = tokio::spawn(async move {
-                // Reset workspace before each run (serialized via mutex)
+    // Create channel for work distribution
+    let (work_tx, work_rx) = tokio::sync::mpsc::channel::<WorkItem>(work_items.len());
+    let work_rx = Arc::new(Mutex::new(work_rx));
+
+    // Create channel for results
+    let (result_tx, mut result_rx) =
+        tokio::sync::mpsc::channel::<Result<RunMetrics>>(work_items.len());
+
+    // Spawn worker tasks
+    let mut worker_handles = Vec::new();
+    for worker_id in 0..parallelism {
+        let work_rx = work_rx.clone();
+        let result_tx = result_tx.clone();
+        let executor = executor.clone();
+        let workspace_manager = workspace_manager.clone();
+        let output_dir = output_dir.clone();
+        let overall_progress = overall_progress.clone();
+        let cancel_token = cancel_token.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                // Try to get work from channel
+                let work = {
+                    let mut rx = work_rx.lock().await;
+                    rx.recv().await
+                };
+
+                let work_item = match work {
+                    Some(item) => item,
+                    None => break, // Channel closed, no more work
+                };
+
+                debug!(
+                    worker_id = worker_id,
+                    scenario = %work_item.scenario.name,
+                    run_number = work_item.run_number,
+                    "Worker processing"
+                );
+
+                // Create isolated workspace (no locking needed - operations are independent)
+                let isolated_ws = match workspace_manager
+                    .create_isolated_workspace(
+                        &work_item.scenario.name,
+                        work_item.run_number,
+                        &output_dir,
+                    )
+                    .await
                 {
-                    let wm = workspace_manager.lock().await;
-                    if let Err(e) = wm.reset().await {
-                        eprintln!("Warning: Failed to reset workspace: {}", e);
+                    Ok(ws) => ws,
+                    Err(e) => {
+                        warn!(
+                            scenario = %work_item.scenario.name,
+                            run_number = work_item.run_number,
+                            error = %e,
+                            "Failed to create isolated workspace"
+                        );
+                        work_item.scenario_progress.inc(1);
+                        overall_progress.inc(1);
+                        let _ = result_tx.send(Err(e)).await;
+                        continue;
                     }
-                }
+                };
 
+                // Execute the run (pass progress bar for live streaming updates)
                 let result = execute_single_run(
                     &executor,
-                    &scenario,
-                    run_number as u32,
+                    &work_item.scenario,
+                    work_item.run_number,
                     &output_dir,
-                    verbose,
-                    cancel_token,
+                    cancel_token.clone(),
+                    &isolated_ws,
+                    work_item.scenario_progress.clone(),
                 )
                 .await;
 
-                scenario_pb.inc(1);
-                overall_pb.inc(1);
-                drop(permit);
+                work_item.scenario_progress.inc(1);
+                overall_progress.inc(1);
 
-                result
-            });
+                let _ = result_tx.send(result).await;
+            }
+        });
+        worker_handles.push(handle);
+    }
 
-            handles.push(handle);
+    // Drop our sender so workers know when to stop after processing all items
+    drop(result_tx);
+
+    // Send all work items to workers
+    for item in work_items {
+        if cancel_token.is_cancelled() {
+            break;
         }
+        work_tx.send(item).await?;
+    }
+    // Close work channel to signal workers to finish
+    drop(work_tx);
 
-        // Collect results for this scenario
-        for handle in handles {
-            match handle.await? {
-                Ok(metrics) => all_metrics.push(metrics),
-                Err(e) => {
-                    let err_str = e.to_string();
-                    if err_str.contains("cancelled") {
-                        cancelled = true;
-                    } else {
-                        eprintln!("{} Run failed: {}", style("Warning:").yellow().bold(), e);
-                    }
+    // Collect results
+    let mut all_metrics: Vec<RunMetrics> = Vec::new();
+    let mut cancelled = false;
+
+    while let Some(result) = result_rx.recv().await {
+        match result {
+            Ok(metrics) => all_metrics.push(metrics),
+            Err(e) => {
+                let err_str = e.to_string();
+                if err_str.contains("cancelled") {
+                    cancelled = true;
+                } else {
+                    warn!(error = %e, "Run failed");
                 }
             }
         }
+    }
 
-        scenario_progress.finish_with_message("done");
+    // Wait for all workers to finish
+    for handle in worker_handles {
+        let _ = handle.await;
     }
 
     // Cleanup all containers if cancelled
     if cancelled {
         executor.cleanup_all().await;
-        eprintln!("Benchmark cancelled. Partial results may have been saved.");
+        warn!("Benchmark cancelled. Partial results may have been saved.");
     }
 
     // Cleanup workspace manager backup (if using copy strategy)
-    {
-        let wm = workspace_manager.lock().await;
-        wm.cleanup().await;
-    }
+    workspace_manager.cleanup().await;
 
     overall_progress.finish_with_message("All runs complete");
     println!();
@@ -216,37 +288,94 @@ async fn execute_single_run(
     scenario: &Scenario,
     run_number: u32,
     output_dir: &Path,
-    verbose: bool,
     cancel_token: CancellationToken,
+    isolated_workspace: &IsolatedWorkspace,
+    progress_bar: ProgressBar,
 ) -> Result<RunMetrics> {
     let run_id = format!("{}_run_{}", scenario.name, run_number);
 
-    if verbose {
-        eprintln!("Starting run: {}", run_id);
-    }
+    debug!(
+        scenario = %scenario.name,
+        run_number = run_number,
+        "Starting container"
+    );
 
-    // Execute container
+    // Set initial progress message
+    progress_bar.set_message(format!("run {} starting...", run_number));
+
+    // Execute container with progress updates (using isolated workspace path)
     let output = executor
-        .run(scenario, &run_id, run_number, cancel_token)
-        .await?;
+        .run_with_progress(
+            scenario,
+            &run_id,
+            run_number,
+            cancel_token,
+            Some(&isolated_workspace.path),
+            Some(progress_bar.clone()),
+        )
+        .await;
 
-    // Save raw output
+    // Handle container execution result
+    let output = match output {
+        Ok(out) => {
+            debug!(
+                exit_code = out.exit_code,
+                wall_time_seconds = out.wall_time_seconds,
+                output_bytes = out.raw_output.len(),
+                "Container exited"
+            );
+
+            if out.raw_output.is_empty() {
+                warn!(
+                    scenario = %scenario.name,
+                    run_number = run_number,
+                    "Container produced no output"
+                );
+            }
+            out
+        }
+        Err(e) => {
+            error!(
+                scenario = %scenario.name,
+                run_number = run_number,
+                error = %e,
+                "Container execution failed"
+            );
+            return Err(e);
+        }
+    };
+
+    // Save raw output (in same directory as workspace)
     let run_dir = output_dir.join(&scenario.name);
-    tokio::fs::create_dir_all(&run_dir).await?;
     let output_path = run_dir.join(format!("run_{}.json", run_number));
     tokio::fs::write(&output_path, &output.raw_output).await?;
 
-    // Parse metrics
-    let metrics = MetricsCollector::parse_output(&output.raw_output, scenario, run_number)?;
+    debug!(path = ?output_path, "Saved raw output");
 
-    if verbose {
-        eprintln!(
-            "Completed run: {} - {} tokens, ${:.4}",
-            run_id,
-            metrics.tokens.total(),
-            metrics.cost_usd
-        );
-    }
+    // Note: workspace changes are preserved in run_N_workspace/ directory
+
+    // Parse metrics
+    let metrics = match MetricsCollector::parse_output(&output.raw_output, scenario, run_number) {
+        Ok(m) => m,
+        Err(e) => {
+            error!(
+                error = %e,
+                output_path = ?output_path,
+                "Failed to parse metrics from container output"
+            );
+            return Err(e).context("Failed to parse metrics from container output");
+        }
+    };
+
+    info!(
+        scenario = %scenario.name,
+        run_number = run_number,
+        total_tokens = metrics.tokens.total(),
+        input_tokens = metrics.tokens.input_tokens,
+        output_tokens = metrics.tokens.output_tokens,
+        cost_usd = metrics.cost_usd,
+        "Metrics parsed"
+    );
 
     Ok(metrics)
 }

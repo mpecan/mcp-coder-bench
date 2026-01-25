@@ -204,7 +204,7 @@ fn test_e2e_validate_missing_config() {
 #[tokio::test]
 #[ignore]
 async fn test_e2e_runtime_and_build_context() {
-    use mcp_coder_bench::config::Scenario;
+    use mcp_coder_bench::config::{ContainerConfig, Scenario};
     use mcp_coder_bench::container::{ContainerRuntime, ImageBuilder};
 
     let runtime_name = match available_runtime() {
@@ -238,8 +238,9 @@ async fn test_e2e_runtime_and_build_context() {
 
     // Verify we can create a build context
     let image_builder = ImageBuilder::new_dummy();
+    let container_config = ContainerConfig::default();
     let context = image_builder
-        .create_build_context(&scenario)
+        .create_build_context(&scenario, &container_config)
         .expect("Failed to create build context");
 
     // Verify the context contains a Dockerfile

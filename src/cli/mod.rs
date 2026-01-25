@@ -43,9 +43,9 @@ pub struct RunArgs {
     #[arg(short, long, default_value = "mcp-coder-bench.yaml")]
     pub config: PathBuf,
 
-    /// Number of parallel containers to run
-    #[arg(short = 'p', long, default_value = "1")]
-    pub parallelism: usize,
+    /// Number of parallel containers to run (overrides config)
+    #[arg(short = 'p', long)]
+    pub parallelism: Option<usize>,
 
     /// Number of runs per scenario
     #[arg(short = 'n', long)]
@@ -63,13 +63,13 @@ pub struct RunArgs {
     #[arg(long, default_value = "auto")]
     pub runtime: String,
 
-    /// Verbose output
-    #[arg(short, long)]
-    pub verbose: bool,
-
     /// Validate configuration without running benchmarks (dry-run)
     #[arg(long)]
     pub dry_run: bool,
+
+    /// Force rebuild of the container image
+    #[arg(long)]
+    pub rebuild_image: bool,
 }
 
 /// Arguments for the `analyze` command
@@ -149,8 +149,4 @@ pub struct ValidateArgs {
     /// Also check if the container image exists
     #[arg(long)]
     pub check_image: bool,
-
-    /// Verbose output
-    #[arg(short, long)]
-    pub verbose: bool,
 }

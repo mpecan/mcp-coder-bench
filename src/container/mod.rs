@@ -6,7 +6,7 @@ mod image;
 pub mod retry;
 mod runtime;
 
-pub use client::{BollardClient, DockerClient};
+pub use client::{BollardClient, ContainerInspectInfo, DockerClient, StreamCallback};
 pub use executor::{ContainerExecutor, ContainerOutput};
 pub use image::ImageBuilder;
 pub use retry::{RetryConfig, is_transient_docker_error, with_retry};

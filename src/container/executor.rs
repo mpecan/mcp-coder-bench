@@ -8,12 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn, error};
 
 use super::client::DockerClient;
 use super::image::ImageBuilder;
 use super::runtime::ContainerRuntime;
 use crate::config::{BenchmarkConfig, Scenario};
+use crate::progress::StreamingTracker;
 use crate::prompt::PromptTemplate;
+use indicatif::ProgressBar;
 
 /// Output from a container execution
 #[derive(Debug, Clone)]
@@ -43,17 +46,46 @@ pub struct ContainerExecutor {
 impl ContainerExecutor {
     /// Create a new container executor
     pub async fn new(runtime: ContainerRuntime, config: &BenchmarkConfig) -> Result<Self> {
+        Self::new_with_options(runtime, config, false).await
+    }
+
+    /// Create a new container executor with options
+    pub async fn new_with_options(
+        runtime: ContainerRuntime,
+        config: &BenchmarkConfig,
+        rebuild_image: bool,
+    ) -> Result<Self> {
         let client = runtime.connect().await?;
         let image_builder = ImageBuilder::new_dummy();
-        let image_tag = "mcp-coder-bench:latest".to_string();
 
-        // Build image if not exists
+        // Use custom image tag if specified, otherwise default
+        let image_tag = config
+            .container
+            .image
+            .clone()
+            .unwrap_or_else(|| "mcp-coder-bench:latest".to_string());
+
+        // Remove existing image if rebuild requested
+        if rebuild_image && client.image_exists(&image_tag).await? {
+            println!("Removing existing container image...");
+            client.remove_image(&image_tag).await?;
+            println!("Image removed.");
+        }
+
+        // Build image if not exists (skip if using pre-built custom image)
         if !client.image_exists(&image_tag).await? {
             println!("Building benchmark container image...");
-            // Use first scenario for base image (MCP config passed at runtime)
-            let base_scenario = &config.scenarios[0];
-            let context = image_builder.create_build_context(base_scenario)?;
-            client.build_image(&image_tag, context).await?;
+
+            // Use CLI-based build if custom builder is specified (respects .dockerignore)
+            // Otherwise use bollard API with tar archive
+            if config.container.builder.is_some() {
+                ImageBuilder::build_with_cli(runtime.name(), &image_tag, &config.container)?;
+            } else {
+                let base_scenario = &config.scenarios[0];
+                let context = image_builder.create_build_context(base_scenario, &config.container)?;
+                client.build_image(&image_tag, context).await?;
+            }
+
             println!("Image built successfully.");
         }
 
@@ -90,41 +122,113 @@ impl ContainerExecutor {
         run_number: u32,
         cancel_token: CancellationToken,
     ) -> Result<ContainerOutput> {
+        self.run_with_workspace(scenario, run_id, run_number, cancel_token, None)
+            .await
+    }
+
+    /// Run a benchmark container for a scenario with optional workspace override
+    /// If workspace_path is provided, it overrides the config's workspace (for isolated workspaces)
+    pub async fn run_with_workspace(
+        &self,
+        scenario: &Scenario,
+        run_id: &str,
+        run_number: u32,
+        cancel_token: CancellationToken,
+        workspace_path: Option<&std::path::Path>,
+    ) -> Result<ContainerOutput> {
+        self.run_with_progress(scenario, run_id, run_number, cancel_token, workspace_path, None)
+            .await
+    }
+
+    /// Run a benchmark container with streaming progress updates
+    /// progress_bar: Optional progress bar to update with live streaming stats
+    pub async fn run_with_progress(
+        &self,
+        scenario: &Scenario,
+        run_id: &str,
+        run_number: u32,
+        cancel_token: CancellationToken,
+        workspace_path: Option<&std::path::Path>,
+        progress_bar: Option<ProgressBar>,
+    ) -> Result<ContainerOutput> {
         let start_time = std::time::Instant::now();
 
         // Generate container name
         let container_name = format!("mcp-bench-{}", run_id.replace('_', "-"));
+        debug!(container_name = %container_name, "Generated container name");
 
         // Load and render prompt template
         let prompt = self.read_prompt_file(scenario, run_number).await?;
+        debug!(prompt_len = prompt.len(), "Loaded prompt template");
 
-        // Build command
-        let cmd = self.build_command(&prompt, scenario);
+        // Always create MCP config file (empty {} for non-MCP scenarios)
+        // This allows us to always use --mcp-config in ENTRYPOINT
+        // Write to ~/.mcp-coder-bench/tmp/ instead of system temp dir
+        // because Podman on macOS can't access /private/var/folders/...
+        let mcp_json = super::image::generate_mcp_config(scenario)?;
+        let home_dir = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let mcp_tmp_dir = home_dir.join(".mcp-coder-bench").join("tmp");
+        tokio::fs::create_dir_all(&mcp_tmp_dir)
+            .await
+            .context("Failed to create MCP config temp directory")?;
+        let mcp_config_path = mcp_tmp_dir.join(format!("mcp-config-{}.json", run_id));
+        tokio::fs::write(&mcp_config_path, &mcp_json)
+            .await
+            .context("Failed to write MCP config file")?;
 
-        // Create MCP config temp file if needed
-        let mcp_config_path = if !scenario.mcp_config.is_empty() {
-            let mcp_json = super::image::generate_mcp_config(scenario)?;
-            let temp_path = std::env::temp_dir().join(format!("mcp-config-{}.json", run_id));
-            tokio::fs::write(&temp_path, &mcp_json)
-                .await
-                .context("Failed to write MCP config file")?;
-            Some(temp_path)
-        } else {
-            None
-        };
+        let has_mcp = !scenario.mcp_config.is_empty();
+        debug!(
+            path = ?mcp_config_path,
+            has_mcp = has_mcp,
+            config = %mcp_json,
+            "Wrote MCP config"
+        );
 
-        // Create container config
+        // Build command - just the prompt (--mcp-config is in ENTRYPOINT)
+        let cmd = vec![prompt.clone()];
+        debug!(cmd = ?cmd, "Built container command");
+
+        // Create container config (use provided workspace or fall back to config)
+        let effective_workspace = workspace_path
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| self.config.task.workspace.clone());
+
+        debug!(
+            workspace = ?effective_workspace,
+            exists = effective_workspace.exists(),
+            "Using workspace"
+        );
+
         let container_config =
-            self.create_container_config(scenario, &cmd, mcp_config_path.as_ref())?;
+            self.create_container_config(scenario, &cmd, Some(&mcp_config_path), &effective_workspace)?;
+
+        debug!(
+            image = ?container_config.image,
+            binds = ?container_config.host_config.as_ref().and_then(|hc| hc.binds.as_ref()),
+            "Creating container"
+        );
 
         // Create container
-        self.client
+        let container_id = match self
+            .client
             .create_container(&container_name, container_config)
             .await
-            .context("Failed to create container")?;
+        {
+            Ok(id) => id,
+            Err(e) => {
+                error!(error = ?e, "Container creation failed");
+                return Err(e).with_context(|| format!("Failed to create container (workspace: {:?})", effective_workspace));
+            }
+        };
+
+        debug!(container_id = %&container_id[..12.min(container_id.len())], "Container created");
 
         // Register container for cleanup on cancellation
         self.register_container(&container_name).await;
+
+        debug!("Starting container");
 
         // Start container
         self.client
@@ -132,33 +236,93 @@ impl ContainerExecutor {
             .await
             .context("Failed to start container")?;
 
+        info!(
+            timeout_seconds = self.config.task.timeout_seconds,
+            "Container started, waiting for completion"
+        );
+
         // Wait for container with timeout, racing against cancellation
         let timeout = Duration::from_secs(self.config.task.timeout_seconds);
-        let wait_future = self.client.wait_container(&container_name);
-        let timeout_future = tokio::time::timeout(timeout, wait_future);
+        let container_name_clone = container_name.clone();
+        let client_clone = self.client.clone();
 
-        let result = tokio::select! {
-            res = timeout_future => res,
+        // Create streaming tracker for live progress updates
+        let tracker = Arc::new(StreamingTracker::new(progress_bar));
+        let callback = tracker.create_callback();
+
+        let wait_and_log_future = async {
+            let (wait_result, logs) = tokio::join!(
+                self.client.wait_container(&container_name),
+                client_clone.stream_logs_with_callback(&container_name_clone, Some(callback))
+            );
+            (wait_result, logs)
+        };
+
+        let timeout_future = tokio::time::timeout(timeout, wait_and_log_future);
+
+        // Track whether we timed out (None = timeout, Some = got result)
+        let outcome: Option<(Result<i64>, Result<String>)> = tokio::select! {
+            res = timeout_future => {
+                match res {
+                    Ok((wait_res, log_res)) => Some((wait_res, log_res)),
+                    Err(_) => None, // Timeout
+                }
+            },
             _ = cancel_token.cancelled() => {
                 // Cancelled - cleanup and return error
+                warn!("Cancelled by user, killing container");
                 let _ = self.client.kill_container(&container_name).await;
                 self.cleanup_container(&container_name).await;
                 anyhow::bail!("Execution cancelled by user");
             }
         };
 
-        // Collect logs
-        let logs = self.client.logs(&container_name).await?;
+        // Handle timeout case
+        let (result, logs) = match outcome {
+            Some((wait_res, log_res)) => (Some(wait_res), log_res),
+            None => (None, Err(anyhow::anyhow!("Timeout"))),
+        };
+
+        // Get logs (either from streaming or fetch them now if streaming failed)
+        let logs = match logs {
+            Ok(l) => l,
+            Err(_) => self.client.logs(&container_name).await.unwrap_or_default(),
+        };
+
+        debug!(log_bytes = logs.len(), "Collected container logs");
 
         // Get exit code
         let exit_code = match result {
-            Ok(Ok(code)) => code,
-            Ok(Err(e)) => {
-                self.cleanup_container(&container_name).await;
-                return Err(e);
+            Some(Ok(code)) => {
+                debug!(exit_code = code, "Container exited");
+                code
             }
-            Err(_) => {
+            Some(Err(e)) => {
+                // Wait failed - try to inspect the container for exit code (Podman compatibility)
+                warn!(error = %e, "Wait error, trying inspect fallback");
+                match self.client.inspect_container(&container_name).await {
+                    Ok(info) => {
+                        if !info.running {
+                            debug!(exit_code = info.exit_code, "Inspect fallback succeeded");
+                            info.exit_code
+                        } else {
+                            // Container still running, this shouldn't happen
+                            warn!("Container still running after wait, killing");
+                            let _ = self.client.kill_container(&container_name).await;
+                            self.cleanup_container(&container_name).await;
+                            return Err(e).context("Wait failed and container was still running");
+                        }
+                    }
+                    Err(inspect_err) => {
+                        error!(error = %inspect_err, "Inspect fallback also failed");
+                        self.cleanup_container(&container_name).await;
+                        return Err(e).context("Wait failed and could not inspect container");
+                    }
+                }
+            }
+            None => {
                 // Timeout - kill container
+                warn!(timeout = ?timeout, "Timeout reached, killing container");
                 let _ = self.client.kill_container(&container_name).await;
                 self.cleanup_container(&container_name).await;
                 anyhow::bail!("Container execution timed out after {:?}", timeout);
@@ -169,11 +333,10 @@ impl ContainerExecutor {
         self.cleanup_container(&container_name).await;
 
         // Cleanup MCP config temp file
-        if let Some(mcp_path) = mcp_config_path {
-            let _ = tokio::fs::remove_file(&mcp_path).await;
-        }
+        let _ = tokio::fs::remove_file(&mcp_config_path).await;
 
         let wall_time = start_time.elapsed().as_secs_f64();
+        info!(wall_time_seconds = wall_time, exit_code = exit_code, "Run complete");
 
         Ok(ContainerOutput {
             raw_output: logs,
@@ -198,7 +361,7 @@ impl ContainerExecutor {
     pub async fn cleanup_all(&self) {
         let containers = self.active_containers.read().await;
         for container_name in containers.iter() {
-            eprintln!("Cleaning up container: {}", container_name);
+            info!(container = %container_name, "Cleaning up container");
             let _ = self.client.kill_container(container_name).await;
             let _ = self.client.remove_container(container_name, true).await;
         }
@@ -219,42 +382,31 @@ impl ContainerExecutor {
         Ok(template.render(&vars))
     }
 
-    /// Build the command to run
-    fn build_command(&self, prompt: &str, _scenario: &Scenario) -> Vec<String> {
-        vec![
-            "claude".to_string(),
-            "--print".to_string(),
-            "--output-format".to_string(),
-            "json".to_string(),
-            "--dangerously-skip-permissions".to_string(),
-            "-p".to_string(),
-            prompt.to_string(),
-        ]
-    }
-
     /// Create container configuration
     fn create_container_config(
         &self,
         scenario: &Scenario,
         cmd: &[String],
         mcp_config_path: Option<&PathBuf>,
+        workspace: &std::path::Path,
     ) -> Result<Config<String>> {
         // Resolve workspace path
         let workspace_path =
-            std::fs::canonicalize(&self.config.task.workspace).with_context(|| {
+            std::fs::canonicalize(workspace).with_context(|| {
                 format!(
                     "Failed to resolve workspace path: {:?}",
-                    self.config.task.workspace
+                    workspace
                 )
             })?;
 
         // Build environment variables
+        // Use stream-json format to capture individual tool calls (including MCP tools)
         let mut env = vec![
             format!(
                 "ANTHROPIC_API_KEY={}",
                 std::env::var("ANTHROPIC_API_KEY").unwrap_or_default()
             ),
-            "CLAUDE_CODE_OUTPUT_FORMAT=json".to_string(),
+            "CLAUDE_CODE_OUTPUT_FORMAT=stream-json".to_string(),
         ];
 
         // Add scenario-specific environment variables
@@ -262,13 +414,13 @@ impl ContainerExecutor {
             env.push(format!("{}={}", key, value));
         }
 
-        // Build volume mounts
+        // Build volume mounts (workspace + optional MCP config)
         let mut binds = vec![format!("{}:/workspace:rw", workspace_path.display())];
 
-        // Mount MCP config file if provided
+        // Mount MCP config file if provided (to non-root user's home)
         if let Some(mcp_path) = mcp_config_path {
             let mcp_path_str = mcp_path.display().to_string();
-            binds.push(format!("{}:/root/.mcp.json:ro", mcp_path_str));
+            binds.push(format!("{}:/home/claude/.mcp.json:ro", mcp_path_str));
         }
 
         // Build host config with volume mounts

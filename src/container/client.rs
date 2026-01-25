@@ -12,6 +12,9 @@ use bollard::Docker;
 use futures::StreamExt;
 use std::collections::HashMap;
 
+/// Callback for processing streaming log lines
+pub type StreamCallback = Box<dyn Fn(&str) + Send + Sync>;
+
 /// Abstraction over Docker API operations for testability
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
@@ -31,6 +34,16 @@ pub trait DockerClient: Send + Sync {
     /// Get container logs
     async fn logs(&self, id: &str) -> Result<String>;
 
+    /// Stream container logs in real-time, returning the full output when done
+    async fn stream_logs(&self, id: &str, print_output: bool) -> Result<String>;
+
+    /// Stream container logs with a callback for each line
+    async fn stream_logs_with_callback(
+        &self,
+        id: &str,
+        callback: Option<StreamCallback>,
+    ) -> Result<String>;
+
     /// Remove a container
     async fn remove_container(&self, id: &str, force: bool) -> Result<()>;
 
@@ -42,6 +55,21 @@ pub trait DockerClient: Send + Sync {
 
     /// Build an image from a tar context
     async fn build_image(&self, tag: &str, context: Vec<u8>) -> Result<()>;
+
+    /// Inspect a container to get its state and exit code
+    async fn inspect_container(&self, id: &str) -> Result<ContainerInspectInfo>;
+
+    /// Remove an image
+    async fn remove_image(&self, tag: &str) -> Result<()>;
+}
+
+/// Container inspection info
+#[derive(Debug, Clone)]
+pub struct ContainerInspectInfo {
+    /// Whether the container is running
+    pub running: bool,
+    /// Exit code (only valid if not running)
+    pub exit_code: i64,
 }
 
 /// Implementation of DockerClient using bollard
@@ -95,7 +123,7 @@ impl DockerClient for BollardClient {
             .docker
             .create_container(Some(options), config)
             .await
-            .context("Failed to create container")?;
+            .with_context(|| format!("Failed to create container '{}' via Docker API", name))?;
 
         Ok(response.id)
     }
@@ -126,29 +154,65 @@ impl DockerClient for BollardClient {
     }
 
     async fn logs(&self, id: &str) -> Result<String> {
+        self.stream_logs(id, false).await
+    }
+
+    async fn stream_logs(&self, id: &str, print_output: bool) -> Result<String> {
+        self.stream_logs_with_callback(
+            id,
+            if print_output {
+                Some(Box::new(|line| print!("{}", line)))
+            } else {
+                None
+            },
+        )
+        .await
+    }
+
+    async fn stream_logs_with_callback(
+        &self,
+        id: &str,
+        callback: Option<StreamCallback>,
+    ) -> Result<String> {
         let options = LogsOptions::<String> {
             stdout: true,
             stderr: true,
-            follow: false,
+            follow: true,
             ..Default::default()
         };
 
         let mut logs = String::new();
+        let mut line_buffer = String::new();
         let mut stream = self.docker.logs(id, Some(options));
 
         while let Some(result) = stream.next().await {
             match result {
-                Ok(LogOutput::StdOut { message }) => {
-                    logs.push_str(&String::from_utf8_lossy(&message));
-                }
-                Ok(LogOutput::StdErr { message }) => {
-                    logs.push_str(&String::from_utf8_lossy(&message));
+                Ok(LogOutput::StdOut { message }) | Ok(LogOutput::StdErr { message }) => {
+                    let text = String::from_utf8_lossy(&message);
+                    logs.push_str(&text);
+
+                    // Process line-by-line for callback
+                    if let Some(ref cb) = callback {
+                        line_buffer.push_str(&text);
+                        while let Some(newline_pos) = line_buffer.find('\n') {
+                            let line = line_buffer[..newline_pos].to_string();
+                            cb(&line);
+                            line_buffer = line_buffer[newline_pos + 1..].to_string();
+                        }
+                    }
                 }
                 Ok(_) => {}
                 Err(e) => {
                     return Err(anyhow::anyhow!("Log collection failed: {}", e));
                 }
             }
+        }
+
+        // Process any remaining content in buffer
+        if let Some(ref cb) = callback
+            && !line_buffer.is_empty()
+        {
+            cb(&line_buffer);
         }
 
         Ok(logs)
@@ -197,12 +261,59 @@ impl DockerClient for BollardClient {
                     if let Some(error) = output.error {
                         anyhow::bail!("Build error: {}", error);
                     }
+                    // Print build progress
+                    if let Some(stream_msg) = output.stream {
+                        let msg = stream_msg.trim();
+                        if !msg.is_empty() {
+                            print!("{}", stream_msg);
+                        }
+                    }
+                    if let Some(status) = output.status {
+                        let status = status.trim();
+                        if !status.is_empty() {
+                            println!("{}", status);
+                        }
+                    }
+                    if let Some(progress) = output.progress {
+                        print!("\r{}", progress);
+                    }
                 }
                 Err(e) => {
                     anyhow::bail!("Build failed: {}", e);
                 }
             }
         }
+        println!(); // Final newline after progress
+
+        Ok(())
+    }
+
+    async fn inspect_container(&self, id: &str) -> Result<ContainerInspectInfo> {
+        let info = self
+            .docker
+            .inspect_container(id, None)
+            .await
+            .context("Failed to inspect container")?;
+
+        let state = info.state.unwrap_or_default();
+        let running = state.running.unwrap_or(false);
+        let exit_code = state.exit_code.unwrap_or(0);
+
+        Ok(ContainerInspectInfo { running, exit_code })
+    }
+
+    async fn remove_image(&self, tag: &str) -> Result<()> {
+        use bollard::image::RemoveImageOptions;
+
+        let options = RemoveImageOptions {
+            force: true,
+            ..Default::default()
+        };
+
+        self.docker
+            .remove_image(tag, Some(options), None)
+            .await
+            .context("Failed to remove image")?;
 
         Ok(())
     }

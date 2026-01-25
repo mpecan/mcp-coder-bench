@@ -136,6 +136,7 @@ pub fn print_summary(metrics: &[RunMetrics]) -> Result<()> {
         let avg_tokens = total_tokens / runs.len() as u64;
         let avg_cost = total_cost / runs.len() as f64;
         let success_count = runs.iter().filter(|r| r.success).count();
+        let mcp_used_count = runs.iter().filter(|r| r.mcp_used).count();
 
         println!("{}: {} runs", style(*scenario).bold().white(), runs.len());
         println!(
@@ -150,6 +151,39 @@ pub fn print_summary(metrics: &[RunMetrics]) -> Result<()> {
             success_count,
             runs.len()
         );
+
+        // Show MCP usage if any runs used MCP tools
+        if mcp_used_count > 0 {
+            println!(
+                "  {} {}/{} runs",
+                style("MCP Used:").green(),
+                mcp_used_count,
+                runs.len()
+            );
+
+            // Aggregate MCP tool calls across all runs
+            let mut mcp_counts: std::collections::HashMap<String, u32> =
+                std::collections::HashMap::new();
+            for run in runs.iter() {
+                for tool in &run.mcp_tool_calls {
+                    *mcp_counts.entry(tool.name.clone()).or_insert(0) += tool.count;
+                }
+            }
+
+            // Show top MCP tools
+            let mut mcp_tools: Vec<_> = mcp_counts.into_iter().collect();
+            mcp_tools.sort_by(|a, b| b.1.cmp(&a.1));
+            for (name, count) in mcp_tools.iter().take(5) {
+                println!("    {} {} ({}x)", style("•").dim(), name, count);
+            }
+        } else {
+            println!(
+                "  {} {}",
+                style("MCP Used:").dim(),
+                style("No").yellow()
+            );
+        }
+
         println!();
     }
 

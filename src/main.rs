@@ -1,12 +1,34 @@
 use anyhow::Result;
 use clap::Parser;
+use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
+use tracing::info;
 
 use mcp_coder_bench::cli::{Cli, Commands};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Determine log directory based on command
+    let log_dir = match &cli.command {
+        Commands::Run(args) => {
+            Some(args.output.clone().unwrap_or_else(|| PathBuf::from("results")))
+        }
+        _ => None,
+    };
+
+    // Initialize logging
+    let _log_guard = if let Some(dir) = log_dir {
+        // Full logging with file output for run command
+        Some(mcp_coder_bench::logging::init(&dir)?)
+    } else {
+        // Minimal console-only logging for other commands
+        mcp_coder_bench::logging::init_minimal();
+        None
+    };
+
+    info!("Starting mcp-coder-bench");
 
     // Set up cancellation token for graceful shutdown
     let cancel_token = CancellationToken::new();
@@ -17,12 +39,12 @@ async fn main() -> Result<()> {
     // Spawn Ctrl+C signal handler
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            eprintln!("\nReceived Ctrl+C, shutting down gracefully...");
+            tracing::warn!("Received Ctrl+C, shutting down gracefully...");
             cancel_for_signal.cancel();
         }
     });
 
-    match cli.command {
+    let result = match cli.command {
         Commands::Run(args) => {
             // Handle --dry-run as alias for validate
             if args.dry_run {
@@ -30,7 +52,6 @@ async fn main() -> Result<()> {
                     config: args.config,
                     runtime: args.runtime,
                     check_image: false,
-                    verbose: args.verbose,
                 };
                 mcp_coder_bench::cli::validate::execute(validate_args).await
             } else {
@@ -41,5 +62,11 @@ async fn main() -> Result<()> {
         Commands::Compare(args) => mcp_coder_bench::cli::compare::execute(args).await,
         Commands::Init(args) => mcp_coder_bench::cli::init::execute(args),
         Commands::Validate(args) => mcp_coder_bench::cli::validate::execute(args).await,
+    };
+
+    if let Err(ref e) = result {
+        tracing::error!("Command failed: {:?}", e);
     }
+
+    result
 }

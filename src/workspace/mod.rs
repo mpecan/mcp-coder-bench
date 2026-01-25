@@ -2,4 +2,4 @@
 
 mod reset;
 
-pub use reset::{ResetStrategy, WorkspaceManager};
+pub use reset::{IsolatedWorkspace, ResetStrategy, WorkspaceManager};

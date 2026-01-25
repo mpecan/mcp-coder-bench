@@ -8,13 +8,25 @@ use tokio::process::Command;
 /// Strategy for resetting the workspace between runs
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ResetStrategy {
-    /// Use git to reset (git checkout . && git clean -fd)
+    /// Use git worktrees for isolated parallel runs
     #[default]
     Git,
     /// Copy from a backup directory
     Copy,
     /// No reset - workspace state persists between runs
     None,
+}
+
+/// Represents an isolated workspace for a single run (e.g., a git worktree)
+pub struct IsolatedWorkspace {
+    /// Path to the isolated workspace
+    pub path: PathBuf,
+    /// Whether this is a worktree (for potential future cleanup)
+    #[allow(dead_code)]
+    is_worktree: bool,
+    /// Original workspace path
+    #[allow(dead_code)]
+    original_workspace: PathBuf,
 }
 
 impl std::str::FromStr for ResetStrategy {
@@ -28,6 +40,10 @@ impl std::str::FromStr for ResetStrategy {
             _ => ResetStrategy::Git, // Default to git
         })
     }
+}
+
+impl IsolatedWorkspace {
+    // Workspace is kept in the results directory - no cleanup needed
 }
 
 /// Manages workspace state for benchmark runs
@@ -66,13 +82,152 @@ impl WorkspaceManager {
         })
     }
 
-    /// Reset the workspace to its initial state
+    /// Reset the workspace to its initial state (used for non-isolated runs)
     pub async fn reset(&self) -> Result<()> {
         match self.strategy {
             ResetStrategy::Git => self.reset_git().await,
             ResetStrategy::Copy => self.reset_copy().await,
             ResetStrategy::None => Ok(()),
         }
+    }
+
+    /// Create an isolated workspace for a single run in the output directory
+    /// For git strategy, creates a worktree; for copy, creates a copy
+    /// The workspace is kept in the results for inspection after the run
+    pub async fn create_isolated_workspace(
+        &self,
+        scenario_name: &str,
+        run_number: u32,
+        output_dir: &Path,
+    ) -> Result<IsolatedWorkspace> {
+        match self.strategy {
+            ResetStrategy::Git => {
+                self.create_git_worktree(scenario_name, run_number, output_dir)
+                    .await
+            }
+            ResetStrategy::Copy => {
+                self.create_copy_workspace(scenario_name, run_number, output_dir)
+                    .await
+            }
+            ResetStrategy::None => {
+                // No isolation - just return the original workspace
+                Ok(IsolatedWorkspace {
+                    path: self.workspace_path.clone(),
+                    is_worktree: false,
+                    original_workspace: self.workspace_path.clone(),
+                })
+            }
+        }
+    }
+
+    /// Create a git worktree for isolated execution in the output directory
+    async fn create_git_worktree(
+        &self,
+        scenario_name: &str,
+        run_number: u32,
+        output_dir: &Path,
+    ) -> Result<IsolatedWorkspace> {
+        // Check if this is a git repository
+        let git_dir = self.workspace_path.join(".git");
+        if !git_dir.exists() {
+            anyhow::bail!(
+                "Workspace is not a git repository: {:?}. Use reset_strategy: none or copy instead.",
+                self.workspace_path
+            );
+        }
+
+        // Get current HEAD commit/branch
+        let head = Command::new("git")
+            .current_dir(&self.workspace_path)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .await
+            .context("Failed to get HEAD commit")?;
+
+        let commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
+
+        // Ensure output_dir is absolute (required for Docker volume mounts)
+        let absolute_output_dir = std::fs::canonicalize(output_dir)
+            .with_context(|| format!("Failed to resolve output directory: {:?}", output_dir))?;
+
+        // Create worktree in the output directory: output_dir/scenario_name/run_N_workspace/
+        let scenario_dir = absolute_output_dir.join(scenario_name);
+        tokio::fs::create_dir_all(&scenario_dir)
+            .await
+            .context("Failed to create scenario directory")?;
+        let worktree_path = scenario_dir.join(format!("run_{}_workspace", run_number));
+
+        // Remove if exists (from a previous failed run)
+        if worktree_path.exists() {
+            let _ = Command::new("git")
+                .current_dir(&self.workspace_path)
+                .args(["worktree", "remove", "--force"])
+                .arg(&worktree_path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            let _ = tokio::fs::remove_dir_all(&worktree_path).await;
+        }
+
+        // Create the worktree (detached at current commit)
+        let result = Command::new("git")
+            .current_dir(&self.workspace_path)
+            .args(["worktree", "add", "--detach"])
+            .arg(&worktree_path)
+            .arg(&commit)
+            .output()
+            .await
+            .context("Failed to create git worktree")?;
+
+        if !result.status.success() {
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            anyhow::bail!("Failed to create worktree: {}", stderr);
+        }
+
+        Ok(IsolatedWorkspace {
+            path: worktree_path,
+            is_worktree: true,
+            original_workspace: self.workspace_path.clone(),
+        })
+    }
+
+    /// Create a copy of the workspace for isolated execution in the output directory
+    async fn create_copy_workspace(
+        &self,
+        scenario_name: &str,
+        run_number: u32,
+        output_dir: &Path,
+    ) -> Result<IsolatedWorkspace> {
+        let backup = self
+            .backup_path
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No backup path available"))?;
+
+        // Ensure output_dir is absolute (required for Docker volume mounts)
+        let absolute_output_dir = std::fs::canonicalize(output_dir)
+            .with_context(|| format!("Failed to resolve output directory: {:?}", output_dir))?;
+
+        // Create copy in the output directory: output_dir/scenario_name/run_N_workspace/
+        let scenario_dir = absolute_output_dir.join(scenario_name);
+        tokio::fs::create_dir_all(&scenario_dir)
+            .await
+            .context("Failed to create scenario directory")?;
+        let copy_path = scenario_dir.join(format!("run_{}_workspace", run_number));
+
+        // Remove if exists
+        if copy_path.exists() {
+            let _ = tokio::fs::remove_dir_all(&copy_path).await;
+        }
+
+        // Copy from backup
+        Self::copy_directory(backup, &copy_path).await?;
+
+        Ok(IsolatedWorkspace {
+            path: copy_path,
+            is_worktree: false,
+            original_workspace: self.workspace_path.clone(),
+        })
     }
 
     /// Reset using git commands
@@ -185,10 +340,27 @@ impl WorkspaceManager {
     }
 
     /// Cleanup backup directory (call when done with all runs)
+    /// Note: worktrees are kept in the results directory for inspection
     pub async fn cleanup(&self) {
         if let Some(ref backup) = self.backup_path {
             let _ = tokio::fs::remove_dir_all(backup).await;
         }
+
+        // Prune any orphaned worktrees from the git index
+        if self.strategy == ResetStrategy::Git {
+            let _ = Command::new("git")
+                .current_dir(&self.workspace_path)
+                .args(["worktree", "prune"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+    }
+
+    /// Get the original workspace path
+    pub fn workspace_path(&self) -> &Path {
+        &self.workspace_path
     }
 }
 

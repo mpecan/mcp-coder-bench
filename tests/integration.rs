@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use bollard::container::Config;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use mcp_coder_bench::container::{ContainerRuntime, DockerClient};
+use mcp_coder_bench::container::{ContainerInspectInfo, ContainerRuntime, DockerClient};
 
 /// Mock Docker client for testing
 pub struct MockClient {
@@ -98,6 +98,25 @@ impl DockerClient for MockClient {
             .map_err(|e| anyhow::anyhow!("{}", e))
     }
 
+    async fn stream_logs(&self, _id: &str, _print_output: bool) -> Result<String> {
+        self.logs(_id).await
+    }
+
+    async fn stream_logs_with_callback(
+        &self,
+        id: &str,
+        callback: Option<mcp_coder_bench::container::StreamCallback>,
+    ) -> Result<String> {
+        let logs = self.logs(id).await?;
+        // If callback provided, call it for each line
+        if let Some(cb) = callback {
+            for line in logs.lines() {
+                cb(line);
+            }
+        }
+        Ok(logs)
+    }
+
     async fn remove_container(&self, _id: &str, _force: bool) -> Result<()> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -117,6 +136,19 @@ impl DockerClient for MockClient {
     }
 
     async fn build_image(&self, _tag: &str, _context: Vec<u8>) -> Result<()> {
+        self.call_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn inspect_container(&self, _id: &str) -> Result<ContainerInspectInfo> {
+        self.call_count.fetch_add(1, Ordering::SeqCst);
+        Ok(ContainerInspectInfo {
+            running: false,
+            exit_code: self.wait_result.as_ref().cloned().unwrap_or(0),
+        })
+    }
+
+    async fn remove_image(&self, _tag: &str) -> Result<()> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

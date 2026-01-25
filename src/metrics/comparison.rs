@@ -309,6 +309,8 @@ mod tests {
             stddev_cost_usd: 0.0,
             success_rate: 1.0,
             tool_usage: Vec::new(),
+            mcp_tool_usage: Vec::new(),
+            mcp_used_count: 0,
             ci_tokens: None,
             ci_cost: None,
             outlier_runs: Vec::new(),
@@ -329,6 +331,8 @@ mod tests {
             cost_usd: cost,
             wall_time_seconds: 30.0,
             tool_calls: Vec::new(),
+            mcp_tool_calls: Vec::new(),
+            mcp_used: false,
             success: true,
             error: None,
         }

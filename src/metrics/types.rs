@@ -23,6 +23,14 @@ pub struct RunMetrics {
     /// Tool calls made during the run
     pub tool_calls: Vec<ToolCall>,
 
+    /// MCP tool calls made during the run (tools starting with "mcp__")
+    #[serde(default)]
+    pub mcp_tool_calls: Vec<ToolCall>,
+
+    /// Whether MCP tools were used at all
+    #[serde(default)]
+    pub mcp_used: bool,
+
     /// Whether the task completed successfully
     pub success: bool,
 
@@ -109,6 +117,14 @@ pub struct ScenarioSummary {
 
     /// Tool usage summary
     pub tool_usage: Vec<ToolCall>,
+
+    /// MCP tool usage summary (tools starting with "mcp__")
+    #[serde(default)]
+    pub mcp_tool_usage: Vec<ToolCall>,
+
+    /// Number of runs where MCP tools were used
+    #[serde(default)]
+    pub mcp_used_count: usize,
 
     // --- Phase 3 additions (optional for backward compatibility) ---
     /// Confidence interval for total tokens
@@ -247,4 +263,157 @@ pub struct ClaudeUsage {
 pub struct ClaudeCost {
     #[serde(default)]
     pub total_usd: f64,
+}
+
+// ============================================================================
+// Stream-JSON (JSONL) event types for parsing Claude Code output
+// ============================================================================
+
+/// A stream-json event from Claude Code output
+/// Each line in stream-json format is a separate JSON object with a "type" field
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    /// System message
+    System(SystemEvent),
+
+    /// Assistant message (contains tool_use in content array)
+    Assistant(AssistantEvent),
+
+    /// Tool use event - when Claude calls a tool (may appear at top level in some formats)
+    ToolUse(ToolUseEvent),
+
+    /// Tool result event - result from a tool call
+    ToolResult(ToolResultEvent),
+
+    /// Final result with usage stats
+    Result(ResultEvent),
+
+    /// Error event
+    Error(ErrorEvent),
+
+    /// Unknown event type - catch-all for forward compatibility
+    #[serde(other)]
+    Unknown,
+}
+
+/// System event
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SystemEvent {
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Assistant message event - contains tool_use in nested content array
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AssistantEvent {
+    /// The nested message object containing content blocks
+    #[serde(default)]
+    pub message: Option<AssistantMessage>,
+}
+
+/// The message object inside an assistant event
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AssistantMessage {
+    /// Content blocks - may include text and tool_use
+    #[serde(default)]
+    pub content: Vec<ContentBlock>,
+}
+
+/// A content block in an assistant message
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    /// Text content
+    Text {
+        #[serde(default)]
+        text: String,
+    },
+    /// Tool use content - when Claude calls a tool
+    ToolUse {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        input: Option<serde_json::Value>,
+    },
+    /// Unknown content type - catch-all
+    #[serde(other)]
+    Unknown,
+}
+
+/// Tool use event - emitted when Claude calls a tool
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ToolUseEvent {
+    /// Tool name (e.g., "Read", "Edit", "mcp__boarder__get_project_context")
+    #[serde(default, alias = "tool_name")]
+    pub name: String,
+
+    /// Tool input (parameters)
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+}
+
+/// Tool result event
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ToolResultEvent {
+    /// Tool name
+    #[serde(default, alias = "tool_name")]
+    pub name: String,
+
+    /// Whether the tool succeeded
+    #[serde(default)]
+    pub success: bool,
+}
+
+/// Final result event with usage statistics
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResultEvent {
+    /// Session ID
+    #[serde(default)]
+    pub session_id: String,
+
+    /// Result/response text
+    #[serde(default)]
+    pub result: String,
+
+    /// Usage statistics
+    #[serde(default)]
+    pub usage: Option<ClaudeUsage>,
+
+    /// Cost breakdown
+    #[serde(default)]
+    pub cost: Option<ClaudeCost>,
+
+    /// Alternative field for cost
+    #[serde(default)]
+    pub total_cost_usd: Option<f64>,
+
+    /// Whether completed successfully
+    #[serde(default)]
+    pub is_error: bool,
+
+    /// Total duration in ms
+    #[serde(default)]
+    pub total_duration_ms: Option<u64>,
+
+    /// Number of turns
+    #[serde(default)]
+    pub num_turns: Option<u32>,
+
+    /// Aggregated tool calls (may be provided in result)
+    #[serde(default)]
+    pub tool_calls: Option<Vec<ClaudeToolCall>>,
+
+    /// Alternative field name for tool calls
+    #[serde(default)]
+    pub tools_used: Option<Vec<ClaudeToolCall>>,
+}
+
+/// Error event
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ErrorEvent {
+    #[serde(default)]
+    pub message: String,
 }

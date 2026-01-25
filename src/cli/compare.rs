@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use console::style;
 use std::path::Path;
+use tracing::warn;
 
 use crate::metrics::comparison::MultiComparison;
 use crate::metrics::{Aggregator, Comparison, RunMetrics};
@@ -308,21 +309,11 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
                         Ok(content) => match serde_json::from_str::<RunMetrics>(&content) {
                             Ok(run_metrics) => metrics.push(run_metrics),
                             Err(e) => {
-                                eprintln!(
-                                    "{} Failed to parse {:?}: {}",
-                                    style("Warning:").yellow(),
-                                    run_path,
-                                    e
-                                );
+                                warn!(path = ?run_path, error = %e, "Failed to parse metrics file");
                             }
                         },
                         Err(e) => {
-                            eprintln!(
-                                "{} Failed to read {:?}: {}",
-                                style("Warning:").yellow(),
-                                run_path,
-                                e
-                            );
+                            warn!(path = ?run_path, error = %e, "Failed to read metrics file");
                         }
                     }
                 }

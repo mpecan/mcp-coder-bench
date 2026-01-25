@@ -26,6 +26,22 @@ fn generate_basic_config() -> String {
     r#"# mcp-coder-bench configuration
 name: "MCP Benchmark"
 
+# Container configuration (optional)
+# Use this section to build a custom container with your MCP server
+# container:
+#   # Builder: compile MCP server from source
+#   builder:
+#     context: "../my-mcp-server"  # Directory with Dockerfile and source
+#     # stage: "builder"          # Optional: specific stage from multi-stage Dockerfile
+#
+#   # Artifacts to copy from builder to runtime
+#   artifacts:
+#     - from: "/build/target/release/my-mcp"
+#       to: "/usr/local/bin/my-mcp"
+#
+#   # Or use a pre-built image:
+#   # image: "my-registry/my-mcp-image:latest"
+
 # Scenarios to benchmark
 scenarios:
   - name: "baseline"
@@ -50,6 +66,9 @@ task:
 
   # Maximum time for each run in seconds
   timeout_seconds: 600
+
+  # Reset strategy: git (reset via git), copy (restore backup), none (persist changes)
+  reset_strategy: "git"
 
 # Execution settings
 execution:
@@ -79,6 +98,20 @@ fn generate_boarder_config() -> String {
     r#"# mcp-coder-bench configuration for Boarder MCP benchmark
 name: "Boarder MCP Efficiency Benchmark"
 
+# Container configuration - build the MCP server from source
+container:
+  # Builder stage: compile boarder from the source directory
+  builder:
+    # Path to directory containing Dockerfile and source code
+    context: "../boarder"
+    # Optional: specific stage name if multi-stage Dockerfile
+    # stage: "builder"
+
+  # Artifacts to copy from builder to runtime container
+  artifacts:
+    - from: "/build/target/release/boarder"
+      to: "/usr/local/bin/boarder"
+
 # Scenarios to benchmark
 scenarios:
   - name: "baseline"
@@ -86,7 +119,7 @@ scenarios:
     mcp_config: {}
 
   - name: "with-boarder"
-    description: "Boarder MCP enabled for clipboard operations"
+    description: "Boarder MCP enabled for project context"
     mcp_config:
       mcpServers:
         boarder:
@@ -103,6 +136,9 @@ task:
 
   # 10 minute timeout per run
   timeout_seconds: 600
+
+  # Reset strategy: git (reset via git), copy (restore backup), none (persist changes)
+  reset_strategy: "git"
 
 # Execution settings
 execution:

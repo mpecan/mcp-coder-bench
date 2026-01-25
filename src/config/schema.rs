@@ -16,6 +16,10 @@ pub struct BenchmarkConfig {
     /// Task definition
     pub task: TaskConfig,
 
+    /// Container configuration (optional)
+    #[serde(default)]
+    pub container: ContainerConfig,
+
     /// Execution settings
     #[serde(default)]
     pub execution: ExecutionConfig,
@@ -79,6 +83,51 @@ pub struct McpServerConfig {
     /// Environment variables for the server
     #[serde(default)]
     pub env: HashMap<String, String>,
+}
+
+/// Container configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContainerConfig {
+    /// Custom image tag to use (skip building, use pre-existing image)
+    #[serde(default)]
+    pub image: Option<String>,
+
+    /// Builder configuration for MCP server
+    /// If specified, we'll build the MCP server and copy artifacts to our runtime
+    #[serde(default)]
+    pub builder: Option<BuilderConfig>,
+
+    /// Artifacts to copy from builder stage to runtime
+    /// Only used when builder is specified
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactConfig>,
+}
+
+/// Builder stage configuration for building MCP servers
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuilderConfig {
+    /// Path to build context directory containing Dockerfile and source
+    /// The Dockerfile should build the MCP server binary
+    pub context: PathBuf,
+
+    /// Optional: specific stage name to use from multi-stage Dockerfile
+    /// If not specified, the entire Dockerfile is used as the builder
+    #[serde(default)]
+    pub stage: Option<String>,
+
+    /// Optional: path to Dockerfile within context (default: Dockerfile)
+    #[serde(default)]
+    pub dockerfile: Option<PathBuf>,
+}
+
+/// Artifact to copy from builder to runtime
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactConfig {
+    /// Path in the builder stage (source)
+    pub from: String,
+
+    /// Path in the runtime container (destination)
+    pub to: String,
 }
 
 /// Task configuration

@@ -29,6 +29,7 @@ pub mod cli;
 pub mod config;
 pub mod container;
 pub mod errors;
+pub mod logging;
 pub mod metrics;
 pub mod progress;
 pub mod prompt;

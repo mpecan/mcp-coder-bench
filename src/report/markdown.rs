@@ -347,6 +347,30 @@ fn format_tool_usage_section(summaries: &[ScenarioSummary]) -> String {
         }
 
         output.push_str(&format!("### {}\n\n", s.scenario));
+
+        // Show MCP usage status
+        if s.mcp_used_count > 0 {
+            output.push_str(&format!(
+                "**MCP Tools Used:** {}/{} runs\n\n",
+                s.mcp_used_count, s.run_count
+            ));
+
+            // Show MCP tools specifically
+            if !s.mcp_tool_usage.is_empty() {
+                output.push_str("#### MCP Tool Calls\n\n");
+                output.push_str("| Tool | Count |\n");
+                output.push_str("|------|-------|\n");
+                for tool in &s.mcp_tool_usage {
+                    output.push_str(&format!("| {} | {} |\n", tool.name, tool.count));
+                }
+                output.push('\n');
+            }
+        } else {
+            output.push_str("**MCP Tools Used:** No\n\n");
+        }
+
+        // Show all tools
+        output.push_str("#### All Tool Calls\n\n");
         output.push_str("| Tool | Count |\n");
         output.push_str("|------|-------|\n");
 

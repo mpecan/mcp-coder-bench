@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::time::Duration;
+use tracing::warn;
 
 /// Configuration for retry behavior
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,11 +106,11 @@ where
                 // Check if we should retry
                 if attempt + 1 < config.max_attempts && is_transient(&e) {
                     let delay = config.delay_for_attempt(attempt);
-                    eprintln!(
-                        "Attempt {} failed (transient error), retrying in {:?}: {}",
-                        attempt + 1,
-                        delay,
-                        e
+                    warn!(
+                        attempt = attempt + 1,
+                        delay_ms = delay.as_millis() as u64,
+                        error = %e,
+                        "Transient error, retrying"
                     );
                     tokio::time::sleep(delay).await;
                     last_error = Some(e);
