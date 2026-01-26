@@ -209,9 +209,9 @@ pub struct ClaudeCodeOutput {
     #[serde(default)]
     pub is_error: bool,
 
-    /// Total duration in ms
-    #[serde(default)]
-    pub total_duration_ms: Option<u64>,
+    /// Total duration in ms (Claude Code outputs "duration_ms")
+    #[serde(default, alias = "total_duration_ms")]
+    pub duration_ms: Option<u64>,
 
     /// Number of turns
     #[serde(default)]
@@ -394,9 +394,13 @@ pub struct ResultEvent {
     #[serde(default)]
     pub is_error: bool,
 
-    /// Total duration in ms
+    /// Total duration in ms (Claude Code outputs "duration_ms")
+    #[serde(default, alias = "total_duration_ms")]
+    pub duration_ms: Option<u64>,
+
+    /// API duration in ms (time spent waiting for API responses)
     #[serde(default)]
-    pub total_duration_ms: Option<u64>,
+    pub duration_api_ms: Option<u64>,
 
     /// Number of turns
     #[serde(default)]

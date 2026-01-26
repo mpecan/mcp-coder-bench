@@ -97,6 +97,18 @@ pub struct AnalyzeArgs {
     /// Include raw data appendix in reports
     #[arg(long)]
     pub include_raw: bool,
+
+    /// Only include runs where MCP tools were actually used
+    #[arg(long)]
+    pub mcp_used_only: bool,
+
+    /// Group scenarios by MCP usage (creates sub-scenarios like "with-mcp (MCP used)" and "with-mcp (no MCP)")
+    #[arg(long)]
+    pub group_by_mcp: bool,
+
+    /// Show per-run breakdown instead of just aggregates
+    #[arg(long)]
+    pub show_runs: bool,
 }
 
 /// Arguments for the `compare` command

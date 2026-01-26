@@ -27,6 +27,19 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
         args.results_dir
     );
 
+    // Apply MCP filtering if requested
+    let metrics = if args.mcp_used_only {
+        let filtered = filter_mcp_used(&metrics);
+        println!(
+            "{} Filtered to {} run(s) where MCP tools were used",
+            style("Filter:").bold().yellow(),
+            filtered.len()
+        );
+        filtered
+    } else {
+        metrics
+    };
+
     // Optionally filter outliers
     let metrics = if args.exclude_outliers {
         filter_outliers(&metrics)
@@ -34,7 +47,20 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
         metrics
     };
 
+    // Group by MCP usage if requested (creates sub-scenarios)
+    let metrics = if args.group_by_mcp {
+        group_by_mcp_usage(&metrics)
+    } else {
+        metrics
+    };
+
     println!();
+
+    // Show per-run breakdown if requested
+    if args.show_runs {
+        print_per_run_breakdown(&metrics);
+        println!();
+    }
 
     // Aggregate metrics with statistical analysis if requested
     let summaries = if args.stats {
@@ -72,6 +98,84 @@ pub async fn execute(args: AnalyzeArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Filter to only include runs where MCP tools were actually used
+fn filter_mcp_used(metrics: &[RunMetrics]) -> Vec<RunMetrics> {
+    metrics.iter().filter(|m| m.mcp_used).cloned().collect()
+}
+
+/// Group runs by MCP usage within each scenario
+/// Creates sub-scenarios like "with-mcp (used MCP)" and "with-mcp (no MCP)"
+fn group_by_mcp_usage(metrics: &[RunMetrics]) -> Vec<RunMetrics> {
+    metrics
+        .iter()
+        .map(|m| {
+            let mut new_m = m.clone();
+            let suffix = if m.mcp_used {
+                " (used MCP)"
+            } else {
+                " (no MCP)"
+            };
+            new_m.scenario = format!("{}{}", m.scenario, suffix);
+            new_m
+        })
+        .collect()
+}
+
+/// Print per-run breakdown of results
+fn print_per_run_breakdown(metrics: &[RunMetrics]) {
+    use crate::progress::display::{format_cost, format_duration, format_tokens};
+
+    println!("{}", style("Per-Run Breakdown:").bold().cyan());
+    println!();
+    println!(
+        "{:20} {:>5} {:>12} {:>10} {:>10} {:>8} {:>12}",
+        "Scenario", "Run", "Tokens", "Cost", "Time", "MCP", "MCP Tools"
+    );
+    println!("{}", "-".repeat(85));
+
+    let mut current_scenario = String::new();
+    for m in metrics {
+        // Print scenario header if changed
+        if m.scenario != current_scenario {
+            if !current_scenario.is_empty() {
+                println!();
+            }
+            current_scenario = m.scenario.clone();
+        }
+
+        let mcp_indicator = if m.mcp_used {
+            style("Yes").green().to_string()
+        } else {
+            style("No").dim().to_string()
+        };
+
+        let mcp_tools = if m.mcp_used {
+            m.mcp_tool_calls
+                .iter()
+                .map(|t| t.name.split("__").last().unwrap_or(&t.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            "-".to_string()
+        };
+
+        println!(
+            "{:20} {:>5} {:>12} {:>10} {:>10} {:>8} {:>12}",
+            m.scenario,
+            m.run_number,
+            format_tokens(m.tokens.total()),
+            format_cost(m.cost_usd),
+            format_duration(m.wall_time_seconds),
+            mcp_indicator,
+            if mcp_tools.len() > 12 {
+                format!("{}...", &mcp_tools[..9])
+            } else {
+                mcp_tools
+            }
+        );
+    }
 }
 
 /// Filter outliers from metrics using IQR method
@@ -129,8 +233,12 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
         let content = tokio::fs::read_to_string(&results_file)
             .await
             .with_context(|| format!("Failed to read {:?}", results_file))?;
-        let metrics: Vec<RunMetrics> = serde_json::from_str(&content)
+        let mut metrics: Vec<RunMetrics> = serde_json::from_str(&content)
             .with_context(|| format!("Failed to parse {:?}", results_file))?;
+
+        // Try to backfill missing wall times from raw run files
+        backfill_wall_times(&mut metrics, results_dir).await;
+
         return Ok(metrics);
     }
 
@@ -163,6 +271,42 @@ async fn load_results(results_dir: &Path) -> Result<Vec<RunMetrics>> {
     }
 
     Ok(metrics)
+}
+
+/// Backfill wall_time_seconds from raw run files when it's 0
+async fn backfill_wall_times(metrics: &mut [RunMetrics], results_dir: &Path) {
+    use regex::Regex;
+
+    // Regex to extract duration_ms from result event
+    let duration_re = Regex::new(r#""duration_ms"\s*:\s*(\d+)"#).ok();
+
+    for m in metrics.iter_mut() {
+        // Only backfill if wall_time is 0 or very small (< 1 second)
+        if m.wall_time_seconds >= 1.0 {
+            continue;
+        }
+
+        // Try to find the raw run file
+        let raw_file = results_dir
+            .join(&m.scenario)
+            .join(format!("run_{}.json", m.run_number));
+
+        if !raw_file.exists() {
+            continue;
+        }
+
+        // Read and parse the raw output for duration_ms
+        if let Ok(content) = tokio::fs::read_to_string(&raw_file).await {
+            if let Some(ref re) = duration_re {
+                if let Some(cap) = re.captures(&content) {
+                    if let Ok(duration_ms) = cap[1].parse::<u64>() {
+                        let wall_time = duration_ms as f64 / 1000.0;
+                        m.wall_time_seconds = wall_time;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -339,5 +483,86 @@ mod tests {
 
         // Should only load the valid one
         assert_eq!(loaded.len(), 1);
+    }
+
+    fn make_run_metrics_with_mcp(
+        scenario: &str,
+        run_number: u32,
+        tokens: u64,
+        mcp_used: bool,
+    ) -> RunMetrics {
+        use crate::metrics::ToolCall;
+
+        let mcp_tool_calls = if mcp_used {
+            vec![ToolCall {
+                name: "mcp__test__tool".to_string(),
+                count: 1,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        RunMetrics {
+            scenario: scenario.to_string(),
+            run_number,
+            tokens: TokenMetrics {
+                input_tokens: tokens,
+                output_tokens: 1000,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+            cost_usd: tokens as f64 * 0.00001,
+            wall_time_seconds: 60.0,
+            tool_calls: Vec::new(),
+            mcp_tool_calls,
+            mcp_used,
+            success: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn test_filter_mcp_used() {
+        let metrics = vec![
+            make_run_metrics_with_mcp("with-mcp", 1, 10000, true),
+            make_run_metrics_with_mcp("with-mcp", 2, 11000, false), // Didn't use MCP
+            make_run_metrics_with_mcp("with-mcp", 3, 9000, true),
+            make_run_metrics_with_mcp("baseline", 1, 12000, false),
+        ];
+
+        let filtered = filter_mcp_used(&metrics);
+
+        // Should only include runs where MCP was used
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().all(|m| m.mcp_used));
+    }
+
+    #[test]
+    fn test_filter_mcp_used_empty() {
+        let metrics = vec![
+            make_run_metrics_with_mcp("baseline", 1, 10000, false),
+            make_run_metrics_with_mcp("baseline", 2, 11000, false),
+        ];
+
+        let filtered = filter_mcp_used(&metrics);
+
+        // No MCP usage, empty result
+        assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn test_group_by_mcp_usage() {
+        let metrics = vec![
+            make_run_metrics_with_mcp("with-mcp", 1, 10000, true),
+            make_run_metrics_with_mcp("with-mcp", 2, 11000, false),
+            make_run_metrics_with_mcp("baseline", 1, 12000, false),
+        ];
+
+        let grouped = group_by_mcp_usage(&metrics);
+
+        assert_eq!(grouped.len(), 3);
+        assert_eq!(grouped[0].scenario, "with-mcp (used MCP)");
+        assert_eq!(grouped[1].scenario, "with-mcp (no MCP)");
+        assert_eq!(grouped[2].scenario, "baseline (no MCP)");
     }
 }

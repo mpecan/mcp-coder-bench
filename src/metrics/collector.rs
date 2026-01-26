@@ -128,7 +128,7 @@ impl MetricsCollector {
             .unwrap_or_else(|| Self::estimate_cost(&tokens));
 
         let wall_time_seconds = result
-            .total_duration_ms
+            .duration_ms
             .map(|ms| ms as f64 / 1000.0)
             .unwrap_or(0.0);
 
@@ -256,7 +256,7 @@ impl MetricsCollector {
             .unwrap_or_else(|| Self::estimate_cost(&tokens));
 
         let wall_time_seconds = output
-            .total_duration_ms
+            .duration_ms
             .map(|ms| ms as f64 / 1000.0)
             .unwrap_or(0.0);
 
@@ -632,5 +632,31 @@ mod tests {
         assert_eq!(metrics.tokens.cache_creation_tokens, 50);
         assert_eq!(metrics.tokens.cache_read_tokens, 1000);
         assert!((metrics.cost_usd - 0.123).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_stream_json_with_duration() {
+        // Test parsing duration_ms field (actual Claude Code output format)
+        let stream_json = r#"{"type":"system","subtype":"init","session_id":"test","tools":["Read"]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/test.rs"}}]}}
+{"type":"result","session_id":"test","usage":{"input_tokens":100,"output_tokens":200,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000},"total_cost_usd":0.123,"is_error":false,"duration_ms":305379,"duration_api_ms":302886,"num_turns":46}"#;
+
+        let metrics = MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+
+        // Should have parsed duration_ms into wall_time_seconds
+        assert!((metrics.wall_time_seconds - 305.379).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_stream_json_with_legacy_total_duration() {
+        // Test parsing total_duration_ms field (legacy format, should still work via alias)
+        let stream_json = r#"{"type":"system","subtype":"init","session_id":"test","tools":["Read"]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01","name":"Read","input":{"file_path":"/test.rs"}}]}}
+{"type":"result","session_id":"test","usage":{"input_tokens":100,"output_tokens":200},"total_cost_usd":0.05,"is_error":false,"total_duration_ms":120000}"#;
+
+        let metrics = MetricsCollector::parse_output(stream_json, &test_scenario(), 1).unwrap();
+
+        // Should have parsed total_duration_ms via alias into wall_time_seconds
+        assert!((metrics.wall_time_seconds - 120.0).abs() < 0.001);
     }
 }
