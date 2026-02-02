@@ -80,11 +80,12 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   # Build check (ensures it compiles on multiple platforms)
+  # Note: Windows excluded due to limited Docker/Podman support and macOS-specific Keychain auth
   build:
     name: Build
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

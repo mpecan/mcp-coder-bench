@@ -296,15 +296,17 @@ async fn backfill_wall_times(metrics: &mut [RunMetrics], results_dir: &Path) {
         }
 
         // Read and parse the raw output for duration_ms
-        if let Ok(content) = tokio::fs::read_to_string(&raw_file).await {
-            if let Some(ref re) = duration_re {
-                if let Some(cap) = re.captures(&content) {
-                    if let Ok(duration_ms) = cap[1].parse::<u64>() {
-                        let wall_time = duration_ms as f64 / 1000.0;
-                        m.wall_time_seconds = wall_time;
-                    }
-                }
-            }
+        let Ok(content) = tokio::fs::read_to_string(&raw_file).await else {
+            continue;
+        };
+        let Some(ref re) = duration_re else {
+            continue;
+        };
+        if let Some(cap) = re.captures(&content)
+            && let Ok(duration_ms) = cap[1].parse::<u64>()
+        {
+            let wall_time = duration_ms as f64 / 1000.0;
+            m.wall_time_seconds = wall_time;
         }
     }
 }

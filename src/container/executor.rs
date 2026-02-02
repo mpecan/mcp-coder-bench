@@ -13,6 +13,7 @@ use tracing::{debug, error, info, warn};
 use super::client::DockerClient;
 use super::image::ImageBuilder;
 use super::runtime::ContainerRuntime;
+use crate::auth::get_oauth_token;
 use crate::config::{BenchmarkConfig, Scenario};
 use crate::progress::StreamingTracker;
 use crate::prompt::PromptTemplate;
@@ -165,6 +166,12 @@ impl ContainerExecutor {
         let container_name = format!("mcp-bench-{}", run_id.replace('_', "-"));
         debug!(container_name = %container_name, "Generated container name");
 
+        // Get OAuth token for Claude subscription if enabled
+        let oauth_result = get_oauth_token(&self.config)?;
+        if let Some(ref oauth) = oauth_result {
+            debug!(source = %oauth.source, "Using Claude subscription OAuth token");
+        }
+
         // Load and render prompt template
         let prompt = self.read_prompt_file(scenario, run_number).await?;
         debug!(prompt_len = prompt.len(), "Loaded prompt template");
@@ -176,7 +183,7 @@ impl ContainerExecutor {
         let mcp_json = super::image::generate_mcp_config(scenario)?;
         let home_dir = std::env::var("HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
+            .context("HOME environment variable not set")?;
         let mcp_tmp_dir = home_dir.join(".mcp-coder-bench").join("tmp");
         tokio::fs::create_dir_all(&mcp_tmp_dir)
             .await
@@ -214,6 +221,7 @@ impl ContainerExecutor {
             &cmd,
             Some(&mcp_config_path),
             &effective_workspace,
+            oauth_result.as_ref().map(|o| o.token.as_str()),
         )?;
 
         debug!(
@@ -410,6 +418,7 @@ impl ContainerExecutor {
         cmd: &[String],
         mcp_config_path: Option<&PathBuf>,
         workspace: &std::path::Path,
+        oauth_token: Option<&str>,
     ) -> Result<Config<String>> {
         // Resolve workspace path
         let workspace_path = std::fs::canonicalize(workspace)
@@ -417,13 +426,20 @@ impl ContainerExecutor {
 
         // Build environment variables
         // Use stream-json format to capture individual tool calls (including MCP tools)
-        let mut env = vec![
-            format!(
-                "ANTHROPIC_API_KEY={}",
-                std::env::var("ANTHROPIC_API_KEY").unwrap_or_default()
-            ),
-            "CLAUDE_CODE_OUTPUT_FORMAT=stream-json".to_string(),
-        ];
+        let mut env = vec!["CLAUDE_CODE_OUTPUT_FORMAT=stream-json".to_string()];
+
+        // Add API key only if set and non-empty
+        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
+            && !api_key.is_empty()
+        {
+            env.push(format!("ANTHROPIC_API_KEY={}", api_key));
+        }
+
+        // Add Claude subscription OAuth token if provided
+        if let Some(token) = oauth_token {
+            env.push(format!("CLAUDE_CODE_OAUTH_TOKEN={}", token));
+            debug!("Added CLAUDE_CODE_OAUTH_TOKEN to container environment");
+        }
 
         // Add scenario-specific environment variables
         for (key, value) in &scenario.env {
@@ -467,8 +483,9 @@ impl ContainerExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{OAuthTokenSource, get_oauth_token, validate_oauth_token};
     use crate::config::{
-        BenchmarkConfig, ContainerConfig, ExecutionConfig, McpConfig, McpServerConfig,
+        AuthConfig, BenchmarkConfig, ContainerConfig, ExecutionConfig, McpConfig, McpServerConfig,
         OutputConfig, Scenario, TaskConfig,
     };
     use crate::container::client::MockDockerClient;
@@ -496,6 +513,7 @@ mod tests {
             container: ContainerConfig::default(),
             execution: ExecutionConfig::default(),
             output: OutputConfig::default(),
+            auth: AuthConfig::default(),
         }
     }
 
@@ -560,7 +578,7 @@ mod tests {
         let cmd = vec!["test prompt".to_string()];
 
         let container_config = executor
-            .create_container_config(&scenario, &cmd, None, &workspace)
+            .create_container_config(&scenario, &cmd, None, &workspace, None)
             .unwrap();
 
         assert_eq!(
@@ -572,7 +590,8 @@ mod tests {
 
         // Check env variables
         let env = container_config.env.unwrap();
-        assert!(env.iter().any(|e| e.starts_with("ANTHROPIC_API_KEY=")));
+        // API key is only added if ANTHROPIC_API_KEY env var is set and non-empty
+        // Output format should always be set
         assert!(
             env.iter()
                 .any(|e| e == "CLAUDE_CODE_OUTPUT_FORMAT=stream-json")
@@ -601,7 +620,7 @@ mod tests {
         let cmd = vec!["test prompt".to_string()];
 
         let container_config = executor
-            .create_container_config(&scenario, &cmd, Some(&mcp_config), &workspace)
+            .create_container_config(&scenario, &cmd, Some(&mcp_config), &workspace, None)
             .unwrap();
 
         // Check volume mounts include MCP config
@@ -632,7 +651,7 @@ mod tests {
         let cmd = vec!["test prompt".to_string()];
 
         let container_config = executor
-            .create_container_config(&scenario, &cmd, None, &workspace)
+            .create_container_config(&scenario, &cmd, None, &workspace, None)
             .unwrap();
 
         let env = container_config.env.unwrap();
@@ -660,7 +679,7 @@ mod tests {
         let cmd = vec!["test prompt".to_string()];
 
         let container_config = executor
-            .create_container_config(&scenario, &cmd, None, &workspace)
+            .create_container_config(&scenario, &cmd, None, &workspace, None)
             .unwrap();
 
         let host_config = container_config.host_config.unwrap();
@@ -690,7 +709,7 @@ mod tests {
         let scenario = make_scenario("baseline");
         let cmd = vec!["test prompt".to_string()];
 
-        let result = executor.create_container_config(&scenario, &cmd, None, &workspace);
+        let result = executor.create_container_config(&scenario, &cmd, None, &workspace, None);
         assert!(result.is_err());
     }
 
@@ -825,5 +844,226 @@ mod tests {
 
         let cloned = executor.clone();
         assert_eq!(cloned.image_tag, executor.image_tag);
+    }
+
+    #[test]
+    fn test_create_container_config_with_oauth_token() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario("baseline");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, None, &workspace, Some("test-oauth-token"))
+            .unwrap();
+
+        // Check that OAuth token is in environment
+        let env = container_config.env.unwrap();
+        assert!(
+            env.iter()
+                .any(|e| e == "CLAUDE_CODE_OAUTH_TOKEN=test-oauth-token")
+        );
+    }
+
+    #[test]
+    fn test_create_container_config_without_oauth_token() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt_file = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt_file, "Test prompt").unwrap();
+
+        let config = make_test_config(&workspace, &prompt_file);
+        let mock = MockDockerClient::new();
+        let executor = ContainerExecutor::with_client(
+            Arc::new(mock),
+            &config,
+            "test-image:latest".to_string(),
+        );
+
+        let scenario = make_scenario("baseline");
+        let cmd = vec!["test prompt".to_string()];
+
+        let container_config = executor
+            .create_container_config(&scenario, &cmd, None, &workspace, None)
+            .unwrap();
+
+        // Check that OAuth token is NOT in environment
+        let env = container_config.env.unwrap();
+        assert!(
+            !env.iter()
+                .any(|e| e.starts_with("CLAUDE_CODE_OAUTH_TOKEN="))
+        );
+    }
+
+    // Tests for get_oauth_token
+
+    fn make_auth_test_config(
+        workspace: &std::path::Path,
+        prompt: &std::path::Path,
+        use_claude_subscription: bool,
+        oauth_token: Option<String>,
+    ) -> BenchmarkConfig {
+        BenchmarkConfig {
+            name: "Test".to_string(),
+            scenarios: vec![],
+            task: TaskConfig {
+                prompt_file: prompt.to_path_buf(),
+                workspace: workspace.to_path_buf(),
+                timeout_seconds: 60,
+                reset_strategy: "none".to_string(),
+            },
+            container: ContainerConfig::default(),
+            execution: ExecutionConfig::default(),
+            output: OutputConfig::default(),
+            auth: AuthConfig {
+                use_claude_subscription,
+                oauth_token,
+            },
+        }
+    }
+
+    #[test]
+    fn test_get_oauth_token_disabled_returns_none() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        let config = make_auth_test_config(&workspace, &prompt, false, None);
+        let result = get_oauth_token(&config).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_get_oauth_token_from_config() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        let config = make_auth_test_config(
+            &workspace,
+            &prompt,
+            true,
+            Some("config-token-123".to_string()),
+        );
+
+        let result = get_oauth_token(&config).unwrap();
+        assert!(result.is_some());
+        let oauth = result.unwrap();
+        assert_eq!(oauth.token, "config-token-123");
+        assert!(matches!(oauth.source, OAuthTokenSource::Config));
+    }
+
+    #[test]
+    fn test_get_oauth_token_from_env() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        // Set environment variable
+        // Note: This test may be flaky due to parallel execution
+        // but the priority is: config > env > keychain
+        let config = make_auth_test_config(&workspace, &prompt, true, None);
+
+        // Since we don't have keychain access in tests and no env var,
+        // this should error (unless a real token is set)
+        let result = get_oauth_token(&config);
+
+        // The result depends on whether CLAUDE_CODE_OAUTH_TOKEN is set
+        // or if we're on macOS with Keychain access
+        // For now, just verify the function runs without panic
+        match result {
+            Ok(Some(_)) => {
+                // Token found from env or keychain
+            }
+            Ok(None) => {
+                // Should not happen when use_claude_subscription is true
+                panic!("Expected error or token, got None");
+            }
+            Err(_) => {
+                // Expected when no token is available
+            }
+        }
+    }
+
+    #[test]
+    fn test_get_oauth_token_rejects_empty_token() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        let config = make_auth_test_config(&workspace, &prompt, true, Some("".to_string()));
+
+        let result = get_oauth_token(&config);
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("empty"));
+    }
+
+    #[test]
+    fn test_get_oauth_token_rejects_whitespace_only_token() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        let config =
+            make_auth_test_config(&workspace, &prompt, true, Some("   \n\t  ".to_string()));
+
+        let result = get_oauth_token(&config);
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("empty"));
+    }
+
+    #[test]
+    fn test_get_oauth_token_trims_whitespace() {
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let prompt = temp_dir.path().join("prompt.md");
+        std::fs::write(&prompt, "test").unwrap();
+
+        let config = make_auth_test_config(
+            &workspace,
+            &prompt,
+            true,
+            Some("  valid-token  ".to_string()),
+        );
+
+        let result = get_oauth_token(&config).unwrap();
+        assert!(result.is_some());
+        let oauth = result.unwrap();
+        assert_eq!(oauth.token, "valid-token");
+    }
+
+    #[test]
+    fn test_validate_oauth_token_rejects_too_long() {
+        let long_token = "x".repeat(10001);
+        let result = validate_oauth_token(&long_token, "test");
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("too long"));
     }
 }

@@ -865,7 +865,7 @@ mod tests {
     fn test_format_value_with_units() {
         assert_eq!(format_value(0.1234, "USD"), "$0.1234");
         assert_eq!(format_value(1500.0, "Tokens"), "1.5K");
-        assert_eq!(format_value(3.14159, "other"), "3.14");
+        assert_eq!(format_value(4.5678, "other"), "4.57");
     }
 
     #[test]
