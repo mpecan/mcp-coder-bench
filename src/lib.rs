@@ -25,6 +25,7 @@
 //! mcp-coder-bench compare results/baseline results/with-mcp
 //! ```
 
+pub mod auth;
 pub mod cli;
 pub mod config;
 pub mod container;

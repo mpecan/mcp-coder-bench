@@ -4,6 +4,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Authentication configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuthConfig {
+    /// Use Claude Max/Pro subscription instead of API key
+    /// Extracts OAuth token from macOS Keychain and passes to container
+    #[serde(default)]
+    pub use_claude_subscription: bool,
+
+    /// OAuth token for Claude Max/Pro subscription (optional)
+    /// If not provided, will attempt to extract from macOS Keychain
+    #[serde(default)]
+    pub oauth_token: Option<String>,
+}
+
 /// Root configuration for a benchmark
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkConfig {
@@ -27,6 +41,10 @@ pub struct BenchmarkConfig {
     /// Output settings
     #[serde(default)]
     pub output: OutputConfig,
+
+    /// Authentication settings
+    #[serde(default)]
+    pub auth: AuthConfig,
 }
 
 impl BenchmarkConfig {
@@ -281,5 +299,54 @@ output:
         assert_eq!(config.execution.runs_per_scenario, 5);
         assert_eq!(config.execution.parallelism, 4);
         assert!(!config.scenarios[1].mcp_config.is_empty());
+    }
+
+    #[test]
+    fn test_parse_config_with_auth() {
+        let yaml = r#"
+name: "Test"
+scenarios:
+  - name: "baseline"
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+auth:
+  use_claude_subscription: true
+"#;
+        let config: BenchmarkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(config.auth.use_claude_subscription);
+        assert!(config.auth.oauth_token.is_none());
+    }
+
+    #[test]
+    fn test_parse_config_with_auth_token() {
+        let yaml = r#"
+name: "Test"
+scenarios:
+  - name: "baseline"
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+auth:
+  use_claude_subscription: true
+  oauth_token: "test-token-123"
+"#;
+        let config: BenchmarkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(config.auth.use_claude_subscription);
+        assert_eq!(config.auth.oauth_token, Some("test-token-123".to_string()));
+    }
+
+    #[test]
+    fn test_auth_defaults_to_disabled() {
+        let yaml = r#"
+name: "Test"
+scenarios:
+  - name: "baseline"
+task:
+  prompt_file: "prompt.md"
+  workspace: "test/"
+"#;
+        let config: BenchmarkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(!config.auth.use_claude_subscription);
     }
 }

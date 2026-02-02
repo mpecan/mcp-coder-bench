@@ -28,21 +28,42 @@ struct WorkItem {
 
 /// Execute the benchmark run command
 pub async fn execute(args: RunArgs, cancel_token: CancellationToken) -> Result<()> {
-    // Check for API key first
-    if std::env::var("ANTHROPIC_API_KEY")
-        .unwrap_or_default()
-        .is_empty()
-    {
-        anyhow::bail!(
-            "ANTHROPIC_API_KEY not set.\n\n\
-            The API key is required to run benchmarks.\n\
-            Set it with: export ANTHROPIC_API_KEY=sk-ant-..."
-        );
-    }
-
-    // Load configuration
+    // Load configuration first so we can check auth settings
     let config = BenchmarkConfig::load(&args.config)
         .with_context(|| format!("Failed to load config from {:?}", args.config))?;
+
+    // Check for API key or Claude subscription auth
+    let api_key_set = !std::env::var("ANTHROPIC_API_KEY")
+        .unwrap_or_default()
+        .is_empty();
+
+    if !api_key_set && !config.auth.use_claude_subscription {
+        anyhow::bail!(
+            "Authentication not configured.\n\n\
+            Claude Code requires authentication via one of these methods:\n\n\
+            Option 1: API Key (pay-per-use)\n\
+            \n\
+              export ANTHROPIC_API_KEY=sk-ant-api03-...\n\
+            \n\
+            Option 2: Claude Max/Pro subscription (no API costs)\n\
+            \n\
+              Add to your config file:\n\
+            \n\
+              auth:\n\
+                use_claude_subscription: true\n\
+                oauth_token: \"your-oauth-token\"  # Optional if using Keychain\n\
+            \n\
+              Or set environment variable:\n\
+            \n\
+              export CLAUDE_CODE_OAUTH_TOKEN=\"your-oauth-token\"\n\
+            \n\
+              Or log in with claude CLI (macOS only, stores token in Keychain):\n\
+            \n\
+              claude login\n\
+            \n\
+            Run 'mcp-coder-bench validate' to check your configuration."
+        );
+    }
 
     println!(
         "{} {}",

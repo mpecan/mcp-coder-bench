@@ -26,6 +26,31 @@ fn generate_basic_config() -> String {
     r#"# mcp-coder-bench configuration
 name: "MCP Benchmark"
 
+# =============================================================================
+# Authentication (choose ONE method)
+# =============================================================================
+#
+# Method 1: API Key (pay-per-use) - Recommended for benchmarks
+#   Set the ANTHROPIC_API_KEY environment variable before running:
+#     export ANTHROPIC_API_KEY=sk-ant-api03-...
+#   No config changes needed - the API key is read from the environment.
+#
+# Method 2: Claude Max/Pro subscription (no extra API costs)
+#   Uncomment the auth section below and set use_claude_subscription: true
+#   The OAuth token will be obtained from one of these sources (in order):
+#     1. oauth_token in config (below)
+#     2. CLAUDE_CODE_OAUTH_TOKEN environment variable
+#     3. macOS Keychain (automatic after logging in with 'claude' CLI)
+#
+# Example for Claude Max/Pro subscription:
+# auth:
+#   use_claude_subscription: true
+#   # Optional: Provide token directly (overrides env var and Keychain)
+#   # oauth_token: "your-oauth-token-here"
+#
+# Tip: Run 'mcp-coder-bench validate config.yaml' to check authentication.
+# =============================================================================
+
 # Container configuration (optional)
 # Use this section to build a custom container with your MCP server
 # container:
@@ -97,6 +122,28 @@ output:
 fn generate_boarder_config() -> String {
     r#"# mcp-coder-bench configuration for Boarder MCP benchmark
 name: "Boarder MCP Efficiency Benchmark"
+
+# =============================================================================
+# Authentication (choose ONE method)
+# =============================================================================
+#
+# Method 1: API Key (pay-per-use) - Recommended for benchmarks
+#   Set the ANTHROPIC_API_KEY environment variable before running:
+#     export ANTHROPIC_API_KEY=sk-ant-api03-...
+#   No config changes needed - the API key is read from the environment.
+#
+# Method 2: Claude Max/Pro subscription (no extra API costs)
+#   Uncomment the auth section below. Token obtained from (in order):
+#     1. oauth_token in this config
+#     2. CLAUDE_CODE_OAUTH_TOKEN environment variable
+#     3. macOS Keychain (automatic after 'claude' CLI login)
+#
+# auth:
+#   use_claude_subscription: true
+#   # oauth_token: "your-token"  # Optional: overrides env var and Keychain
+#
+# Run 'mcp-coder-bench validate' to check authentication setup.
+# =============================================================================
 
 # Container configuration - build the MCP server from source
 container:

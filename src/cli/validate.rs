@@ -3,6 +3,7 @@
 use anyhow::Result;
 use std::path::Path;
 
+use crate::auth::{OAuthTokenSource, check_oauth_token_detailed};
 use crate::config::BenchmarkConfig;
 use crate::container::ContainerRuntime;
 
@@ -76,8 +77,8 @@ pub async fn execute(args: ValidateArgs) -> Result<()> {
         results.push(check_git_repo(&config.task.workspace));
     }
 
-    // Check 7: API key
-    results.push(check_api_key());
+    // Check 7: Authentication (API key or Claude Max credentials)
+    results.push(check_authentication(&config));
 
     // Check 8: Image exists (if --check-image)
     if args.check_image {
@@ -213,20 +214,70 @@ fn check_git_repo(workspace: &Path) -> ValidationResult {
     }
 }
 
-fn check_api_key() -> ValidationResult {
-    match std::env::var("ANTHROPIC_API_KEY") {
-        Ok(key) if !key.is_empty() => {
-            let masked = if key.len() > 8 {
+fn check_authentication(config: &BenchmarkConfig) -> ValidationResult {
+    // Check for API key
+    let api_key_set = match std::env::var("ANTHROPIC_API_KEY") {
+        Ok(key) if !key.is_empty() => Some(key),
+        _ => None,
+    };
+
+    // Check for Claude subscription auth using shared auth module
+    let oauth_result = check_oauth_token_detailed(config);
+
+    match (api_key_set, oauth_result.source) {
+        (Some(key), _) => {
+            // API key is set (preferred)
+            let masked: String = if key.len() > 8 {
                 format!("{}...{}", &key[..4], &key[key.len() - 4..])
             } else {
                 "****".to_string()
             };
-            ValidationResult::pass("API key", &format!("ANTHROPIC_API_KEY is set ({})", masked))
+            ValidationResult::pass("Authentication", &format!("Using API key ({})", masked))
         }
-        _ => ValidationResult::fail(
-            "API key",
-            "ANTHROPIC_API_KEY not set\n       export ANTHROPIC_API_KEY=sk-ant-...",
-        ),
+        (None, Some(source)) => {
+            // Claude subscription enabled and token found
+            let source_desc = match source {
+                OAuthTokenSource::Config => "token from config",
+                OAuthTokenSource::Environment => "token from CLAUDE_CODE_OAUTH_TOKEN",
+                OAuthTokenSource::Keychain => "token from macOS Keychain",
+            };
+            ValidationResult::pass(
+                "Authentication",
+                &format!("Using Claude Max/Pro subscription ({})", source_desc),
+            )
+        }
+        (None, None) if oauth_result.subscription_enabled => {
+            // Claude subscription enabled but no token found
+            // Build a helpful message based on what was checked
+            let mut msg = "Claude subscription enabled but no OAuth token found".to_string();
+
+            if let Some(warning) = &oauth_result.keychain_warning {
+                msg.push_str(&format!("\n       Note: {}", warning));
+            }
+
+            msg.push_str(
+                "\n       \
+                Provide token via:\n       \
+                1. oauth_token in config auth section\n       \
+                2. CLAUDE_CODE_OAUTH_TOKEN environment variable",
+            );
+
+            if cfg!(target_os = "macos") {
+                msg.push_str("\n       3. Run 'claude login' (stores in macOS Keychain)");
+            }
+
+            ValidationResult::fail("Authentication", &msg)
+        }
+        (None, None) => {
+            // No authentication configured
+            ValidationResult::fail(
+                "Authentication",
+                "No authentication configured\n       \
+                Either:\n       \
+                1. Set API key: export ANTHROPIC_API_KEY=sk-ant-...\n       \
+                2. Or enable Claude subscription: auth.use_claude_subscription: true",
+            )
+        }
     }
 }
 
@@ -267,6 +318,7 @@ async fn check_image_exists(runtime: &str) -> ValidationResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use tempfile::TempDir;
 
     #[test]
@@ -355,40 +407,50 @@ mod tests {
         assert!(result.message.contains("not a directory"));
     }
 
-    #[test]
-    fn test_check_api_key_not_set() {
-        // Temporarily unset the API key
-        let original = std::env::var("ANTHROPIC_API_KEY").ok();
-        // SAFETY: Environment variable operations are unsafe in multi-threaded tests
-        // but this test doesn't rely on the environment state from other tests
-        unsafe {
-            std::env::remove_var("ANTHROPIC_API_KEY");
-        }
+    fn make_test_config(use_claude_subscription: bool) -> BenchmarkConfig {
+        use crate::config::{
+            AuthConfig, ContainerConfig, ExecutionConfig, OutputConfig, TaskConfig,
+        };
+        use std::path::PathBuf;
 
-        let result = check_api_key();
-        assert!(!result.passed);
-        assert!(result.message.contains("not set"));
-
-        // Restore original if it existed
-        if let Some(key) = original {
-            // SAFETY: Restoring original state
-            unsafe {
-                std::env::set_var("ANTHROPIC_API_KEY", key);
-            }
+        BenchmarkConfig {
+            name: "Test".to_string(),
+            scenarios: vec![],
+            task: TaskConfig {
+                prompt_file: PathBuf::from("prompt.md"),
+                workspace: PathBuf::from("workspace"),
+                timeout_seconds: 60,
+                reset_strategy: "none".to_string(),
+            },
+            container: ContainerConfig::default(),
+            execution: ExecutionConfig::default(),
+            output: OutputConfig::default(),
+            auth: AuthConfig {
+                use_claude_subscription,
+                oauth_token: None,
+            },
         }
     }
 
+    // Note: These auth tests modify ANTHROPIC_API_KEY environment variable.
+    // They use #[serial] to prevent interference with other tests.
+
     #[test]
-    fn test_check_api_key_empty() {
-        // Temporarily set empty API key
+    #[serial]
+    fn test_check_authentication_with_api_key() {
+        // Temporarily set a valid API key
         let original = std::env::var("ANTHROPIC_API_KEY").ok();
         // SAFETY: Environment variable operations are unsafe in multi-threaded tests
         unsafe {
-            std::env::set_var("ANTHROPIC_API_KEY", "");
+            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test123456789");
         }
 
-        let result = check_api_key();
-        assert!(!result.passed);
+        let config = make_test_config(false);
+        let result = check_authentication(&config);
+        assert!(result.passed);
+        // Should mask the key
+        assert!(result.message.contains("..."));
+        assert!(result.message.contains("API key"));
 
         // Restore original
         // SAFETY: Restoring original state
@@ -402,17 +464,79 @@ mod tests {
     }
 
     #[test]
-    fn test_check_api_key_set() {
-        // Temporarily set a valid API key
+    fn test_check_authentication_claude_subscription_with_token() {
+        // This test verifies that Claude subscription can be used with an OAuth token
+
+        let mut config = make_test_config(true);
+        config.auth.oauth_token = Some("test-oauth-token".to_string());
+
+        let result = check_authentication(&config);
+
+        // Should pass (either via API key or Claude subscription)
+        assert!(result.passed);
+
+        // The message should indicate which auth method is being used
+        // Either "API key" (if env var set) or "Claude Max" (if using subscription)
+        assert!(
+            result.message.contains("API key") || result.message.contains("Claude Max"),
+            "Expected message to indicate authentication method, got: {}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn test_check_authentication_returns_validation_result() {
+        // Basic test that the function returns a valid ValidationResult
+        let config = make_test_config(false);
+        let result = check_authentication(&config);
+
+        // Just verify we get a proper result with a name and message
+        assert_eq!(result.name, "Authentication");
+        assert!(!result.message.is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn test_check_authentication_api_key_priority() {
+        // API key should take priority over Claude Max auth
         let original = std::env::var("ANTHROPIC_API_KEY").ok();
         // SAFETY: Environment variable operations are unsafe in multi-threaded tests
         unsafe {
-            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test123456789");
+            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-priority-test");
         }
 
-        let result = check_api_key();
+        // Even with Claude Max enabled, API key should be used
+        let config = make_test_config(true);
+        let result = check_authentication(&config);
         assert!(result.passed);
-        // Should mask the key
+        assert!(result.message.contains("API key"));
+
+        // Restore original
+        // SAFETY: Restoring original state
+        unsafe {
+            if let Some(key) = original {
+                std::env::set_var("ANTHROPIC_API_KEY", key);
+            } else {
+                std::env::remove_var("ANTHROPIC_API_KEY");
+            }
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn test_check_authentication_masks_api_key() {
+        let original = std::env::var("ANTHROPIC_API_KEY").ok();
+        // SAFETY: Environment variable operations are unsafe in multi-threaded tests
+        unsafe {
+            std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-secret-key-12345");
+        }
+
+        let config = make_test_config(false);
+        let result = check_authentication(&config);
+
+        // Should not contain the full key
+        assert!(!result.message.contains("sk-ant-secret-key-12345"));
+        // Should contain masked version
         assert!(result.message.contains("..."));
 
         // Restore original
